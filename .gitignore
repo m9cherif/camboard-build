@@ -1,0 +1,12 @@
+# Flutter
+flutter/.dart_tool/
+flutter/build/
+flutter/.flutter-plugins
+flutter/.flutter-plugins-dependencies
+flutter/.packages
+flutter/pubspec.lock
+# Python
+__pycache__/
+*.py[cod]
+# Local web output
+dist/

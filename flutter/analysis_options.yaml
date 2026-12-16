@@ -1,0 +1,12 @@
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - web/**
+    - windows/**
+  errors:
+    deprecated_member_use: ignore
+
+linter:
+  rules:
+    avoid_print: false
