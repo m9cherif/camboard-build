@@ -1,0 +1,10 @@
+{
+  "name": "camboard-web",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test web/tests/*.test.mjs",
+    "serve": "python3 -m http.server 8080"
+  }
+}

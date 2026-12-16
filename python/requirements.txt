@@ -1,0 +1,6 @@
+numpy>=1.24
+opencv-python>=4.8
+websockets>=12
+Pillow>=10
+# Optional: OS pointer/keyboard control for the device bridge
+pyautogui>=0.9.54

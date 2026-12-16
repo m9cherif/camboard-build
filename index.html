@@ -1,2 +1,318 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>CamBoard Interactive Projector</title><link rel="stylesheet" href="/web/styles.css"></head><body><main class="shell"><header><div class="brand"><img src="/assets/icon.svg" alt=""/><div><span class="eyebrow">OPTICAL CLASSROOM</span><h1>CamBoard</h1></div></div><div id="status" class="status"><i></i>Camera idle</div></header><section class="workspace"><aside class="sidebar"><div class="preview-wrap"><video id="video" autoplay muted playsinline></video><canvas id="preview"></canvas><div class="lens">●</div></div><div class="control-group"><button id="start" class="primary">Start camera</button><button id="pause">Pause</button><button id="camera">Switch camera</button><button id="calibrate">Recalibrate</button></div><div class="control-group"><label>Detection threshold <output id="thresholdValue">185</output></label><input id="threshold" type="range" min="80" max="255" value="185"/><label>Marker color</label><input id="color" type="color" value="#ff3b30"/></div><p class="privacy">Frames stay on this device. No camera upload is used.</p></aside><section class="board-panel"><div class="panel-head"><div><span class="eyebrow">PROJECTED SURFACE</span><h2 id="modeTitle">Ready for calibration</h2></div><div class="mode-pills"><button class="mode active" data-mode="track">Track</button><button class="mode" data-mode="draw">Draw</button><button class="mode" data-mode="click">Click</button></div></div><div class="board" id="board"><canvas id="boardCanvas"></canvas><div class="crosshair" id="crosshair"></div><div id="calibrationHint" class="calibration-hint">Click “Recalibrate”, then touch the four corners in order.</div></div><div class="board-footer"><span id="pointReadout">Point: —</span><span id="calibrationReadout">Calibration: not saved</span><button id="undo">Undo</button><button id="clear">Clear ink</button></div></section></section><section class="downloads"><div><span class="eyebrow">GET THE APP</span><h2>Run CamBoard on your device</h2><p>Download Android, launch the compiled Flutter Web app, or build Windows from CI.</p></div><div class="download-actions"><a class="download primary" href="/downloads/camboard-android.apk" download>Download Android APK <small>78 MB · release</small></a><a class="download" href="/flutter-web/">Launch Flutter Web <small>browser build</small></a><a class="download" href="/README.md#flutter-app-android-web-windows">Windows build instructions <small>Windows CI workflow included</small></a></div></section></main><script type="module" src="/web/app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#17233c" />
+  <meta name="description" content="CamBoard turns any projector or screen into an interactive board using AI board detection and precise marker tracking." />
+  <link rel="manifest" href="/web/manifest.webmanifest" />
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/web/styles.css" />
+  <title>CamBoard · AI Interactive Projector</title>
+</head>
+<body>
+  <a class="skip-link" href="#boardPanel">Skip to board</a>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/assets/icon.svg" alt="CamBoard logo" />
+        <div>
+          <span class="eyebrow">AI OPTICAL CLASSROOM</span>
+          <h1>CamBoard</h1>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div id="statusPill" class="status"><i></i><span id="statusText">Camera idle</span></div>
+        <button id="btnHud" class="ghost" title="Toggle heads-up display (H)">HUD</button>
+        <button id="btnHelp" class="ghost" title="Keyboard shortcuts and help (?)">Help</button>
+        <button id="btnSettings" class="ghost" title="Settings (,)">Settings</button>
+      </div>
+    </header>
+
+    <section class="workspace">
+      <aside class="sidebar" aria-label="Capture and detection controls">
+        <section class="card">
+          <div class="card-head"><h3>Camera</h3><span id="cameraState" class="chip">idle</span></div>
+          <div class="preview-wrap">
+            <video id="video" autoplay muted playsinline></video>
+            <canvas id="overlayCamera" class="preview-overlay"></canvas>
+            <canvas id="proc" class="hidden-proc" width="320" height="240"></canvas>
+            <canvas id="snap" class="hidden-proc"></canvas>
+            <div class="lens" aria-hidden="true">◎</div>
+          </div>
+          <div class="btn-row">
+            <button id="btnStart" class="primary">Start camera</button>
+            <button id="btnPause" title="Pause processing (P)">Pause</button>
+          </div>
+          <label class="field"><span>Device</span>
+            <select id="camSelect"></select>
+          </label>
+          <label class="field inline"><span>Resolution</span>
+            <select id="resSelect">
+              <option value="640x480">VGA 640×480</option>
+              <option value="1280x720" selected>HD 1280×720</option>
+              <option value="1920x1080">Full HD 1920×1080</option>
+            </select>
+          </label>
+          <div class="btn-row">
+            <button id="btnSwitchCamera">Switch</button>
+            <button id="btnMirror" class="toggle">Mirror</button>
+          </div>
+          <p class="privacy">Frames are processed on this device only. Nothing is uploaded unless you connect an AI provider yourself.</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>Marker detection</h3><span id="trackState" class="chip">idle</span></div>
+          <label class="field"><span>Marker color preset</span>
+            <select id="targetSelect"></select>
+          </label>
+          <div class="btn-row">
+            <button id="btnLearn" title="Sample the marker color from the preview">Learn color from camera</button>
+          </div>
+          <label class="field"><span>Sensitivity <output id="thresholdValue">0.35</output></span>
+            <input id="threshold" type="range" min="0.05" max="0.95" step="0.01" value="0.35" />
+          </label>
+          <label class="field"><span>Min blob <output id="minBlobValue">4</output></span>
+            <input id="minBlob" type="range" min="2" max="40" step="1" value="4" />
+          </label>
+          <label class="field"><span>Smoothing <output id="smoothingValue">0.18</output></span>
+            <input id="smoothing" type="range" min="0" max="0.9" step="0.01" value="0.18" />
+          </label>
+          <label class="check"><input id="invertY" type="checkbox" /> Invert vertical axis</label>
+          <div id="confidenceBar" class="meter" aria-hidden="true"><span id="confidenceFill"></span></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>Board detection (AI)</h3><span id="aiState" class="chip">off</span></div>
+          <p class="hint">Auto-detect the board outline with a keyless AI provider, then refine locally to sub-pixel corners.</p>
+          <label class="check"><input id="aiEnabled" type="checkbox" checked /> Use AI board detection</label>
+          <label class="field"><span>Keyless providers (priority order)</span>
+            <select id="aiProvider">
+              <option value="ollama,puter">Ollama → Puter.js</option>
+              <option value="puter,ollama">Puter.js → Ollama</option>
+              <option value="ollama">Ollama only (localhost, no key)</option>
+              <option value="puter">Puter.js only (no key)</option>
+            </select>
+          </label>
+          <label class="field"><span>Ollama base URL</span>
+            <input id="ollamaBase" type="url" placeholder="http://127.0.0.1:11434" />
+          </label>
+          <label class="field"><span>Ollama vision model</span>
+            <input id="ollamaModel" type="text" placeholder="llava / moondream / gemma3" />
+          </label>
+          <div class="btn-row">
+            <button id="btnDetectBoard" class="primary">Detect board</button>
+            <button id="btnTestAi">Test providers</button>
+          </div>
+          <p id="aiStatus" class="hint">Providers unchecked.</p>
+          <label class="check"><input id="autoDetect" type="checkbox" checked /> Auto-detect on first frame</label>
+          <button id="btnLoadPuter" class="ghost small">Load keyless Puter.js vision</button>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>Device control bridge</h3><span id="controlState" class="chip">offline</span></div>
+          <p class="hint">Run <code>python -m camboard --serve</code> on the host to get full pointer, keyboard, media and app control.</p>
+          <label class="field"><span>Bridge WebSocket URL</span>
+            <input id="controlUrl" type="text" placeholder="ws://127.0.0.1:8765" />
+          </label>
+          <label class="field"><span>Pairing token</span>
+            <input id="controlToken" type="password" placeholder="token from the agent console" />
+          </label>
+          <div class="btn-row">
+            <button id="btnControlConnect" class="primary">Connect</button>
+            <button id="btnControlDisconnect">Disconnect</button>
+          </div>
+          <div class="btn-grid">
+            <button data-control="screenshot">Screenshot</button>
+            <button data-control="lock">Lock screen</button>
+            <button data-control="media:prev">⏮</button>
+            <button data-control="media:playpause">⏯</button>
+            <button data-control="media:next">⏭</button>
+            <button data-control="volume:up">Vol +</button>
+            <button data-control="volume:down">Vol −</button>
+            <button data-control="volume:mute">Mute</button>
+            <button data-control="brightness:up">Bright +</button>
+            <button data-control="brightness:down">Bright −</button>
+            <button data-control="present:next">Slide next</button>
+            <button data-control="present:prev">Slide prev</button>
+            <button data-control="present:black">Blank screen</button>
+            <button data-control="present:start">Start show</button>
+            <button data-control="present:end">End show</button>
+            <button data-control="browser:fullscreen">Fullscreen</button>
+            <button data-control="browser:wake">Keep awake</button>
+          </div>
+          <div class="inline-form">
+            <input id="typeText" type="text" placeholder="Type text on the device" />
+            <button id="btnType">Type</button>
+          </div>
+          <div class="inline-form">
+            <input id="launchApp" type="text" placeholder="Launch app (e.g. notepad)" />
+            <button id="btnLaunch">Go</button>
+          </div>
+          <p id="controlInfo" class="hint">Not connected.</p>
+        </section>
+      </aside>
+
+      <section class="board-panel" id="boardPanel">
+        <div class="panel-head">
+          <div>
+            <span class="eyebrow">PROJECTED SURFACE</span>
+            <h2 id="modeTitle">Track mode</h2>
+          </div>
+          <div class="mode-pills" id="modeBar" role="tablist">
+            <button class="mode active" data-mode="track">Track</button>
+            <button class="mode" data-mode="draw">Draw</button>
+            <button class="mode" data-mode="erase">Erase</button>
+            <button class="mode" data-mode="click">Click</button>
+            <button class="mode" data-mode="scroll">Scroll</button>
+          </div>
+        </div>
+
+        <div class="tool-strip">
+          <label class="tool"><span>Color</span><input id="color" type="color" value="#e11d48" /></label>
+          <label class="tool"><span>Width <output id="widthValue">4</output></span><input id="width" type="range" min="1" max="30" value="4" /></label>
+          <label class="tool"><span>Tool</span>
+            <select id="toolSelect" title="Drawing tool">
+              <option value="pen">Pen</option>
+              <option value="highlighter">Highlighter</option>
+              <option value="line">Line</option>
+              <option value="rect">Rectangle</option>
+              <option value="ellipse">Ellipse</option>
+              <option value="arrow">Arrow</option>
+              <option value="laser">Laser pointer</option>
+            </select>
+          </label>
+          <label class="tool"><span>Latency ms</span><input id="latencyMs" type="number" min="0" max="200" step="2" value="24" /></label>
+          <label class="check"><input id="showUnderlay" type="checkbox" /> Camera underlay</label>
+          <label class="check"><input id="showQuad" type="checkbox" checked /> Show board outline</label>
+          <label class="check"><input id="showCandidates" type="checkbox" /> Show AI candidates</label>
+          <label class="check"><input id="showGrid" type="checkbox" /> Grid</label>
+          <label class="check"><input id="snapGrid" type="checkbox" /> Snap</label>
+          <label class="tool"><span>Grid size</span>
+            <select id="gridSize">
+              <option value="0.1">0.10</option>
+              <option value="0.05" selected>0.05</option>
+              <option value="0.025">0.025</option>
+              <option value="0.02">0.02</option>
+            </select>
+          </label>
+          <span class="spacer"></span>
+          <label class="tool"><span>Record</span>
+            <select id="recordTarget"><option value="board">Board</option><option value="camera">Camera</option></select>
+          </label>
+        </div>
+
+        <div class="board" id="board">
+          <canvas id="underlayCanvas"></canvas>
+          <canvas id="inkCanvas"></canvas>
+          <canvas id="overlayCanvas"></canvas>
+          <div class="crosshair" id="crosshair" aria-hidden="true"></div>
+          <div class="dwell-ring" id="dwellRing" aria-hidden="true"><svg viewBox="0 0 40 40"><circle class="dwell-track" cx="20" cy="20" r="16"></circle><circle id="dwellProgress" class="dwell-progress" cx="20" cy="20" r="16"></circle></svg></div>
+          <div class="magnifier" id="magnifier" aria-hidden="true"><canvas id="magnifierCanvas" width="160" height="160"></canvas></div>
+          <div id="boardHint" class="board-hint">Start the camera, then detect the board or calibrate four corners.</div>
+          <div id="calibrationHint" class="calibration-hint" hidden></div>
+        </div>
+
+        <div class="board-footer">
+          <span id="pointReadout">Point: —</span>
+          <span id="calibrationReadout">Calibration: not saved</span>
+          <span id="fpsReadout">FPS: —</span>
+          <span id="hudExtra" class="hud-extra"></span>
+          <span id="pageReadout">Page 1/1</span>
+          <span class="spacer"></span>
+          <button id="btnPagePrev" title="Previous page (P)">Prev</button>
+          <button id="btnPageNext" title="Next page (N)">Next</button>
+          <button id="btnPageNew" title="New page (Shift+N)">New page</button>
+          <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+          <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button id="btnClear" title="Clear ink">Clear</button>
+          <button id="btnSavePng" title="Save board as PNG">Save PNG</button>
+          <button id="btnRecord" class="record">Record</button>
+          <button id="btnCalibrate" class="primary" title="Four-corner calibration (C)">Calibrate</button>
+          <button id="btnApplyCalibration" hidden>Apply calibration</button>
+          <button id="btnCancelCalibration" hidden>Cancel</button>
+          <button id="btnExportCal">Export cal.</button>
+          <label class="button-like">Import cal.<input id="importCalFile" type="file" accept="application/json" hidden /></label>
+          <button id="btnFullscreen" title="Fullscreen (F)">Fullscreen</button>
+        </div>
+      </section>
+    </section>
+
+    <section class="statusbar" aria-live="polite">
+      <span id="hudMode">Mode: track</span>
+      <span id="hudAi">AI: idle</span>
+      <span id="hudTracker">Tracker: —</span>
+      <span id="hudMap">Board: —</span>
+      <span id="hudControl">Control: offline</span>
+      <span id="hudFps">FPS: —</span>
+    </section>
+  </main>
+
+  <div id="helpModal" class="modal" aria-hidden="true" role="dialog" aria-label="Help">
+    <div class="modal-card">
+      <header><h3>CamBoard help</h3><button class="ghost" data-close="helpModal">Close</button></header>
+      <div class="modal-body two-col">
+        <div>
+          <h4>Quick start</h4>
+          <ol>
+            <li>Start the camera and mount it so the whole board is visible.</li>
+            <li>Press <b>Detect board</b> for AI corner detection, or <b>Calibrate</b> to tap four corners.</li>
+            <li>Click <b>Learn color from camera</b> while pointing your pen at the preview.</li>
+            <li>Pick Track, Draw, Erase, Click or Scroll.</li>
+          </ol>
+          <h4>Keyboard shortcuts</h4>
+          <ul class="keys">
+            <li><kbd>1</kbd>–<kbd>5</kbd> modes</li>
+            <li><kbd>Space</kbd> pause / resume</li>
+            <li><kbd>C</kbd> calibrate corners</li>
+            <li><kbd>D</kbd> AI board detection</li>
+            <li><kbd>L</kbd> learn marker color</li>
+            <li><kbd>Z</kbd> undo · <kbd>Shift+Z</kbd> redo</li>
+            <li><kbd>H</kbd> HUD · <kbd>?</kbd> help · <kbd>,</kbd> settings</li>
+            <li><kbd>F</kbd> fullscreen · <kbd>R</kbd> toggle recording</li>
+            <li><kbd>Esc</kbd> cancel calibration</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Keyless AI providers</h4>
+          <p>CamBoard never requires an API key. Pick any of these:</p>
+          <ul>
+            <li><b>Ollama</b> — a local vision model such as <code>llava</code>, <code>moondream</code> or <code>gemma3</code> on <code>127.0.0.1:11434</code>.</li>
+            <li><b>Puter.js</b> — free in-browser vision models via the Puter.js user-pays SDK.</li>
+            <li><b>Built-in vision</b> — the local adaptive engine always runs and refines AI corners to sub-pixel precision.</li>
+          </ul>
+          <h4>Full device control</h4>
+          <p>Connect the Python bridge to move the pointer, click, type, control media, volume, brightness, take screenshots and launch apps — all driven by your pen.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="settingsModal" class="modal" aria-hidden="true" role="dialog" aria-label="Settings">
+    <div class="modal-card">
+      <header><h3>Settings</h3><button class="ghost" data-close="settingsModal">Close</button></header>
+      <div class="modal-body">
+        <div class="settings-grid">
+          <label class="field"><span>Dwell click (ms)</span><input id="setDwell" type="number" min="200" max="4000" step="50" /></label>
+          <label class="field"><span>Right-click hold (ms)</span><input id="setRightClick" type="number" min="400" max="6000" step="50" /></label>
+          <label class="field"><span>Scroll zone <output id="setScrollZoneValue">0.18</output></span><input id="setScrollZone" type="range" min="0.05" max="0.4" step="0.01" /></label>
+          <label class="field"><span>Scroll speed <output id="setScrollSpeedValue">220</output></span><input id="setScrollSpeed" type="range" min="40" max="800" step="10" /></label>
+          <label class="field"><span>Camera FPS <output id="setFpsValue">30</output></span><input id="setFps" type="range" min="10" max="60" step="1" /></label>
+          <label class="check"><input id="setAutoDetect" type="checkbox" /> Auto-detect board on start</label>
+          <label class="check"><input id="setShowHud" type="checkbox" /> Show status bar</label>
+          <label class="check"><input id="setClickSound" type="checkbox" /> Click sounds</label>
+          <label class="check"><input id="setReduceMotion" type="checkbox" /> Reduce motion</label>
+        </div>
+        <div class="btn-row">
+          <button id="btnResetSettings">Reset settings</button>
+          <button id="btnClearCalibration">Clear calibration</button>
+          <button id="btnClearInk">Clear ink</button>
+        </div>
+        <p id="aboutText" class="hint"></p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/web/js/main.js"></script>
+</body>
+</html>

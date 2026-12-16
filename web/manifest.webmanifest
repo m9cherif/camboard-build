@@ -1,0 +1,16 @@
+{
+  "name": "CamBoard — AI Interactive Projector",
+  "short_name": "CamBoard",
+  "description": "Turn any projector or screen into an interactive board with AI board detection and precise marker tracking.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#eef2f8",
+  "theme_color": "#17233c",
+  "icons": [
+    { "src": "/assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/flutter/web/icons/Icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/flutter/web/icons/Icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
