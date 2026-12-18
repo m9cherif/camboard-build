@@ -49,3 +49,15 @@ test('export and import preserve the homography', () => {
   assert.ok(result.ok);
   assert.ok(other.homography);
 });
+
+test('underlay sampling at board point returns the camera point under the fingertip', () => {
+  const cal = new Calibration();
+  const corners = [[38, 22], [444, 26], [438, 246], [42, 242]].map(([x, y]) => [x / 480, y / 270]);
+  cal.setFromCameraQuad(corners, 'warp', 0.9);
+  const fingertipOnScreen = { x: 0.55, y: 0.42 };
+  const board = cal.project(fingertipOnScreen);
+  const sampledCamera = cal.unproject(board);
+  assert.ok(Math.abs(sampledCamera.x - fingertipOnScreen.x) < 1e-6);
+  assert.ok(Math.abs(sampledCamera.y - fingertipOnScreen.y) < 1e-6);
+  assert.ok(cal.isInsideBoard(fingertipOnScreen), 'fingertip lies on the physical screen');
+});

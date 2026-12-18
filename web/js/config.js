@@ -108,4 +108,4 @@ export const RESOLUTIONS = {
   '1920x1080': { width: 1920, height: 1080 },
 };
 
-export const VERSION = '0.4.15';
+export const VERSION = '0.4.17';

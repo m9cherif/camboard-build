@@ -7,7 +7,7 @@
   <meta name="description" content="CamBoard turns any projector or screen into an interactive board using AI board detection and precise marker tracking." />
   <link rel="manifest" href="/web/manifest.webmanifest" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/web/styles.css?v=0.4.15" />
+  <link rel="stylesheet" href="/web/styles.css?v=0.4.17" />
   <link rel="preload" href="/web/models/hand_landmarker.task" as="fetch" />
   <link rel="preload" href="/web/vendor/mediapipe/wasm/vision_wasm_internal.wasm" as="fetch" />
   <link rel="modulepreload" href="/web/vendor/mediapipe/vision_bundle.mjs" />
@@ -123,7 +123,7 @@
 
         <section class="card">
           <div class="card-head"><h3>Device control bridge</h3><span id="controlState" class="chip">offline</span></div>
-          <p class="hint">Run <code>python -m camboard --serve</code> on the computer you want to control, then open <code>http://127.0.0.1:8080/</code> on that same computer. Copy the pairing token printed in its console.</p>
+          <p class="hint">In the Windows app, built-in device control starts automatically — no bridge or token needed. In a browser, run <code>python -m camboard --serve</code> on the computer you want to control, then open <code>http://127.0.0.1:8080/</code> on that same computer and copy the pairing token printed in its console.</p>
           <label class="field"><span>Bridge WebSocket URL</span>
             <input id="controlUrl" type="text" placeholder="ws://127.0.0.1:8765" />
           </label>
@@ -316,6 +316,6 @@
     </div>
   </div>
 
-  <script type="module" src="/web/js/main.js?v=0.4.15"></script>
+  <script type="module" src="/web/js/main.js?v=0.4.17"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { clamp, dist } from './geometry.js?v=0.4.15';
+import { clamp, dist } from './geometry.js?v=0.4.17';
 
 export class GestureEngine extends EventTarget {
   constructor(options = {}) {

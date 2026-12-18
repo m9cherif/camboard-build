@@ -1,19 +1,19 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js?v=0.4.15';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.15';
-import { Calibration } from './calibration.js?v=0.4.15';
-import { BoardDetector } from './detector.js?v=0.4.15';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.15';
-import { AIProviderManager } from './ai.js?v=0.4.15';
-import { DeviceController, BrowserDevice } from './control.js?v=0.4.15';
-import { GestureEngine } from './gestures.js?v=0.4.15';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.15';
-import { clamp, dist, polygonArea } from './geometry.js?v=0.4.15';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.15';
-import { HandTracker } from './hand_tracker.js?v=0.4.15';
-import { detectGesture } from './gesture_detector.js?v=0.4.15';
+} from './ui.js?v=0.4.17';
+import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.17';
+import { Calibration } from './calibration.js?v=0.4.17';
+import { BoardDetector } from './detector.js?v=0.4.17';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.17';
+import { AIProviderManager } from './ai.js?v=0.4.17';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.17';
+import { GestureEngine } from './gestures.js?v=0.4.17';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.17';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.17';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.17';
+import { HandTracker } from './hand_tracker.js?v=0.4.17';
+import { detectGesture } from './gesture_detector.js?v=0.4.17';
 
 const state = {
   settings: loadSettings(),
@@ -69,6 +69,7 @@ const state = {
   handFilterX: new OneEuroFilter({ minCutoff: 1.4, beta: 0.08, dCutoff: 1.0 }),
   handFilterY: new OneEuroFilter({ minCutoff: 1.4, beta: 0.08, dCutoff: 1.0 }),
   handCanvas: null,
+  warpRenderer: null,
   lastHandGesture: null,
   virtualPinchStarted: null,
   virtualDragging: false,
@@ -335,6 +336,119 @@ function drawFrameTo(canvas, mirror) {
   }
   c.drawImage(video, 0, 0, canvas.width, canvas.height);
   c.restore();
+  return true;
+}
+
+function getWarpRenderer() {
+  if (state.warpRenderer !== null) return state.warpRenderer;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false })
+      || canvas.getContext('experimental-webgl');
+    if (!gl) {
+      state.warpRenderer = false;
+      return null;
+    }
+    const compile = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(shader) || 'Shader compile failed');
+      }
+      return shader;
+    };
+    const vertex = compile(gl.VERTEX_SHADER, `
+      attribute vec2 aPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `);
+    const fragment = compile(gl.FRAGMENT_SHADER, `
+      precision mediump float;
+      uniform sampler2D uVideo;
+      uniform float uInv[9];
+      uniform float uMirror;
+      varying vec2 vUv;
+      void main() {
+        vec2 b = vec2(vUv.x, 1.0 - vUv.y);
+        float d = uInv[6] * b.x + uInv[7] * b.y + uInv[8];
+        vec2 cam = vec2(
+          (uInv[0] * b.x + uInv[1] * b.y + uInv[2]) / d,
+          (uInv[3] * b.x + uInv[4] * b.y + uInv[5]) / d
+        );
+        vec2 uv = vec2(mix(cam.x, 1.0 - cam.x, uMirror), cam.y);
+        gl_FragColor = vec4(texture2D(uVideo, uv).rgb, 1.0);
+      }
+    `);
+    const program = gl.createProgram();
+    gl.attachShader(program, vertex);
+    gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || 'Shader link failed');
+    }
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    state.warpRenderer = {
+      canvas,
+      gl,
+      program,
+      buffer,
+      texture,
+      aPos: gl.getAttribLocation(program, 'aPos'),
+      uVideo: gl.getUniformLocation(program, 'uVideo'),
+      uInv: gl.getUniformLocation(program, 'uInv[0]'),
+      uMirror: gl.getUniformLocation(program, 'uMirror'),
+    };
+    return state.warpRenderer;
+  } catch (error) {
+    state.warpRenderer = false;
+    reportRuntimeError(error, 'Underlay warp');
+    return null;
+  }
+}
+
+function drawWarpedUnderlay(canvas) {
+  const video = $('video');
+  const inverse = state.calibration.inverse;
+  if (!video?.videoWidth || !inverse) return false;
+  const r = getWarpRenderer();
+  if (!r) return false;
+  const scale = Math.min(1, 1280 / Math.max(canvas.width, canvas.height));
+  const width = Math.max(1, Math.round(canvas.width * scale));
+  const height = Math.max(1, Math.round(canvas.height * scale));
+  if (r.canvas.width !== width || r.canvas.height !== height) {
+    r.canvas.width = width;
+    r.canvas.height = height;
+  }
+  const gl = r.gl;
+  gl.viewport(0, 0, width, height);
+  gl.disable(gl.BLEND);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(r.program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, r.buffer);
+  gl.enableVertexAttribArray(r.aPos);
+  gl.vertexAttribPointer(r.aPos, 2, gl.FLOAT, false, 0, 0);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, r.texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+  gl.uniform1i(r.uVideo, 0);
+  gl.uniform1fv(r.uInv, new Float32Array(inverse));
+  gl.uniform1f(r.uMirror, settings().mirror ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  ctx.underlay.drawImage(r.canvas, 0, 0, width, height, 0, 0, canvas.width, canvas.height);
   return true;
 }
 
@@ -1166,7 +1280,15 @@ function drawUnderlay() {
     return;
   }
   ctx.underlay.globalAlpha = 0.35;
-  drawFrameTo(canvas, settings().mirror);
+  let warped = false;
+  if (state.calibration.homography && state.calibration.inverse) {
+    try {
+      warped = drawWarpedUnderlay(canvas);
+    } catch (error) {
+      reportRuntimeError(error, 'Underlay warp');
+    }
+  }
+  if (!warped) drawFrameTo(canvas, settings().mirror);
   ctx.underlay.globalAlpha = 1;
 }
 
@@ -1508,36 +1630,58 @@ async function saveBoardPng() {
   });
 }
 
-function connectControl() {
-  const url = $('controlUrl').value.trim() || DEFAULTS.controlUrl;
-  const token = $('controlToken').value.trim();
-  state.settings.controlUrl = url;
-  state.settings.controlToken = token;
-  persistSettings();
-  if (!token) {
-    setText('controlState', 'offline');
-    setText('controlInfo', 'Enter the pairing token printed by the agent console.');
-    toast('Bridge: pairing token required', 'warning');
-    return;
+function connectControl(options = {}) {
+  const silent = options.silent === true;
+  const native = state.control.nativeAvailable;
+  let needsLocalHint = false;
+  if (native) {
+    setText('controlState', 'connecting');
+    $('controlState').classList.remove('live');
+    state.control.configure('', '');
+  } else {
+    const url = $('controlUrl').value.trim() || DEFAULTS.controlUrl;
+    const token = $('controlToken').value.trim();
+    state.settings.controlUrl = url;
+    state.settings.controlToken = token;
+    persistSettings();
+    if (!token) {
+      setText('controlState', 'offline');
+      setText('controlInfo', 'Enter the pairing token printed by the agent console.');
+      if (!silent) toast('Bridge: pairing token required', 'warning');
+      return;
+    }
+    state.control.configure(url, token);
+    needsLocalHint = typeof location !== 'undefined' && location.protocol === 'https:' && /^ws:\/\//i.test(url);
   }
-  state.control.configure(url, token);
-  const needsLocalHint = typeof location !== 'undefined' && location.protocol === 'https:' && /^ws:\/\//i.test(url);
   state.control.connect()
     .then((device) => {
       setText('controlState', 'linked');
       $('controlState').classList.add('live');
+      if (native) {
+        const screen = device.screen ? ` · ${device.screen.width}×${device.screen.height}` : '';
+        setText('controlInfo', `Built-in Windows control is active${screen} — managed by CamBoard, no bridge or pairing token needed.`);
+        if (device.backend === 'none') {
+          if (!silent) toast('Built-in control connected without an input backend', 'warning', 6000);
+        } else if (!silent) {
+          toast('Built-in Windows control connected', 'success');
+        }
+        return;
+      }
       const backend = device.backend ? ` · control: ${device.backend}` : '';
       setText('controlInfo', `Connected to ${device.host || 'device'}${device.screen ? ` · ${device.screen.width}×${device.screen.height}` : ''}${backend}`);
       if (device.backend === 'none') toast('Bridge connected, but no input backend is available', 'warning', 6000);
-      else toast('Device bridge connected', 'success');
+      else if (!silent) toast('Device bridge connected', 'success');
     })
     .catch((error) => {
-      const hint = needsLocalHint
-        ? ' HTTPS pages block ws:// bridges. Open the local app served by the bridge at http://127.0.0.1:8080/ on this computer, or use a wss:// bridge URL.'
-        : '';
+      const hint = native
+        ? ' Restart CamBoard to restore the built-in Windows control engine.'
+        : needsLocalHint
+          ? ' HTTPS pages block ws:// bridges. Open the local app served by the bridge at http://127.0.0.1:8080/ on this computer, or use a wss:// bridge URL.'
+          : '';
       setText('controlState', 'offline');
+      $('controlState').classList.remove('live');
       setText('controlInfo', `${error.message}${hint}`);
-      toast(`Bridge: ${error.message}`, 'error');
+      if (!silent) toast(`Bridge: ${error.message}`, 'error');
     });
 }
 
@@ -1665,8 +1809,14 @@ function applySettingsToUI() {
   $('invertY').checked = s.invertY;
   $('resSelect').value = s.resolution;
   $('autoDetect').checked = s.autoDetect;
-  $('controlUrl').value = s.controlUrl;
-  $('controlToken').value = s.controlToken;
+  const nativeControl = state.control.nativeAvailable;
+  $('controlUrl').disabled = nativeControl;
+  $('controlToken').disabled = nativeControl;
+  $('controlUrl').value = nativeControl ? 'Built-in (managed by CamBoard)' : s.controlUrl;
+  $('controlToken').value = nativeControl ? '' : s.controlToken;
+  if (nativeControl && state.control.state === 'idle') {
+    setText('controlInfo', 'Built-in Windows control starts automatically with the app.');
+  }
   $('livePointer').checked = s.livePointer !== false;
   $('setDwell').value = s.dwellMs;
   $('setRightClick').value = s.rightClickMs;
@@ -1845,8 +1995,13 @@ function bindControls() {
   $('btnHud').addEventListener('click', () => { state.settings.showHud = !state.settings.showHud; persistSettings(); applySettingsToUI(); });
   $('btnHelp').addEventListener('click', () => openModal('helpModal'));
   $('btnSettings').addEventListener('click', () => openModal('settingsModal'));
-  $('btnControlConnect').addEventListener('click', connectControl);
-  $('btnControlDisconnect').addEventListener('click', () => { state.control.disconnect(); setText('controlState', 'offline'); $('controlState').classList.remove('live'); });
+  $('btnControlConnect').addEventListener('click', () => connectControl());
+  $('btnControlDisconnect').addEventListener('click', () => {
+    state.control.disconnect();
+    setText('controlState', 'offline');
+    $('controlState').classList.remove('live');
+    setText('controlInfo', state.control.nativeAvailable ? 'Built-in Windows control paused — press Connect to re-enable it.' : 'Not connected.');
+  });
   $$('[data-control]').forEach((button) => button.addEventListener('click', () => runControlAction(button.dataset.control)));
   $('btnType').addEventListener('click', async () => {
     try {
@@ -1979,6 +2134,7 @@ function init() {
   if (state.tracker.target?.kind === 'skin') ensureHandTracker();
   requestAnimationFrame(frameLoop);
   registerServiceWorker();
+  if (state.control.nativeAvailable) connectControl({ silent: true });
   updateHud();
   toast('CamBoard ready — start the camera', 'info', 2600);
 }

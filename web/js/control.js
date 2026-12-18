@@ -7,12 +7,22 @@ export const CONTROL_ACTIONS = [
   'window.maximize', 'window.focus', 'screen.info', 'ping',
 ];
 
+function nativeWebview() {
+  if (typeof window === 'undefined' || !window.__camboardDesktop) return null;
+  const webview = window.chrome && window.chrome.webview;
+  if (!webview || typeof webview.postMessage !== 'function' || typeof webview.addEventListener !== 'function') return null;
+  return webview;
+}
+
 export class DeviceController extends EventTarget {
   constructor(settings = {}) {
     super();
     this.url = settings.controlUrl || '';
     this.token = settings.controlToken || '';
     this.socket = null;
+    this.native = null;
+    this.nativeListener = null;
+    this.nativeConnect = null;
     this.state = 'idle';
     this.device = null;
     this.pending = new Map();
@@ -22,13 +32,18 @@ export class DeviceController extends EventTarget {
     this.rtt = 0;
   }
 
+  get nativeAvailable() {
+    return nativeWebview() !== null;
+  }
+
   configure(url, token) {
     this.url = url || '';
     this.token = token || '';
   }
 
   get connected() {
-    return this.socket && this.socket.readyState === WebSocket.OPEN;
+    if (this.native) return this.state === 'connected';
+    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN);
   }
 
   get status() {
@@ -40,6 +55,8 @@ export class DeviceController extends EventTarget {
   }
 
   connect() {
+    const native = nativeWebview();
+    if (native) return this.connectNative(native);
     if (!this.url) {
       this.lastError = 'No bridge URL configured';
       this.emit();
@@ -90,18 +107,8 @@ export class DeviceController extends EventTarget {
           }
         } else if (msg.type === 'error' && !msg.id) {
           fail(msg.message === 'invalid token' ? 'Invalid pairing token — copy the token printed by the agent' : (msg.message || 'Bridge rejected the connection'));
-        } else if (msg.type === 'ack' || msg.type === 'error') {
-          if (msg.id && this.pending.has(msg.id)) {
-            const { resolve: res, reject: rej, sentAt } = this.pending.get(msg.id);
-            this.pending.delete(msg.id);
-            if (msg.type === 'ack') {
-              this.rtt = Date.now() - sentAt;
-              res(msg.result);
-            } else {
-              rej(new Error(msg.message || 'Control command failed'));
-            }
-          }
-          this.emit();
+        } else {
+          this.handleReply(msg);
         }
       };
       this.socket.onclose = () => {
@@ -119,9 +126,107 @@ export class DeviceController extends EventTarget {
     });
   }
 
+  connectNative(native) {
+    if (this.connected) return Promise.resolve(this.device);
+    if (this.nativeConnect) return this.nativeConnect.promise;
+    this.native = native;
+    this.state = 'connecting';
+    this.emit();
+    let resolveConnect;
+    let rejectConnect;
+    const promise = new Promise((resolve, reject) => {
+      resolveConnect = resolve;
+      rejectConnect = reject;
+    });
+    const entry = { promise, resolve: resolveConnect, reject: rejectConnect, timer: null, settled: false };
+    entry.timer = setTimeout(() => {
+      this.failNative('Built-in Windows control did not respond');
+    }, 6000);
+    this.nativeConnect = entry;
+    if (!this.nativeListener) {
+      this.nativeListener = (event) => this.onNativeMessage(event.data);
+      this.native.addEventListener('message', this.nativeListener);
+    }
+    try {
+      this.native.postMessage({ type: 'hello', client: 'windows-desktop', version: 2 });
+    } catch (error) {
+      this.failNative(error?.message || 'Built-in Windows control is unavailable');
+    }
+    return promise;
+  }
+
+  onNativeMessage(raw) {
+    let msg = raw;
+    if (typeof msg === 'string') {
+      try { msg = JSON.parse(msg); } catch { return; }
+    }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'welcome') {
+      const entry = this.nativeConnect;
+      if (entry) clearTimeout(entry.timer);
+      this.state = 'connected';
+      this.device = msg.device || {};
+      if (entry && !entry.settled) {
+        entry.settled = true;
+        this.nativeConnect = null;
+        entry.resolve(this.device);
+      }
+      this.emit();
+      this.flush();
+      return;
+    }
+    if (msg.type === 'error' && !msg.id) {
+      this.failNative(msg.message || 'Built-in Windows control rejected the connection');
+      return;
+    }
+    this.handleReply(msg);
+  }
+
+  failNative(message) {
+    const entry = this.nativeConnect;
+    this.nativeConnect = null;
+    if (entry) {
+      clearTimeout(entry.timer);
+      if (!entry.settled) {
+        entry.settled = true;
+        entry.reject(new Error(message));
+      }
+    }
+    this.state = 'error';
+    this.lastError = message;
+    this.emit();
+  }
+
+  handleReply(msg) {
+    if ((msg.type === 'ack' || msg.type === 'error') && msg.id && this.pending.has(msg.id)) {
+      const { resolve: res, reject: rej, sentAt } = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      if (msg.type === 'ack') {
+        this.rtt = Date.now() - sentAt;
+        res(msg.result);
+      } else {
+        rej(new Error(msg.message || 'Control command failed'));
+      }
+    }
+    if (msg.type === 'ack' || msg.type === 'error') this.emit();
+  }
+
   disconnect() {
     try { this.socket?.close(); } catch { /* ignore */ }
     this.socket = null;
+    if (this.native && this.nativeListener) {
+      try { this.native.removeEventListener('message', this.nativeListener); } catch { /* ignore */ }
+    }
+    this.nativeListener = null;
+    this.native = null;
+    if (this.nativeConnect) {
+      clearTimeout(this.nativeConnect.timer);
+      if (!this.nativeConnect.settled) {
+        this.nativeConnect.settled = true;
+        this.nativeConnect.reject(new Error('Disconnected'));
+      }
+      this.nativeConnect = null;
+    }
     this.state = 'idle';
     this.emit();
   }
@@ -139,17 +244,29 @@ export class DeviceController extends EventTarget {
     }
     const id = ++this.seq;
     const payload = { type: 'cmd', id, action, args };
-    this.socket.send(JSON.stringify(payload));
-    if (!expectsAck) return true;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, sentAt: Date.now() });
-      setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          reject(new Error('Command timed out'));
-        }
-      }, 5000);
-    });
+    let ack;
+    if (expectsAck) {
+      ack = new Promise((resolve, reject) => {
+        this.pending.set(id, { resolve, reject, sentAt: Date.now() });
+        setTimeout(() => {
+          if (this.pending.has(id)) {
+            this.pending.delete(id);
+            reject(new Error('Command timed out'));
+          }
+        }, 5000);
+      });
+    }
+    try {
+      if (this.native) this.native.postMessage(payload);
+      else this.socket.send(JSON.stringify(payload));
+    } catch (error) {
+      if (expectsAck) {
+        this.pending.delete(id);
+        return Promise.reject(error);
+      }
+      return false;
+    }
+    return expectsAck ? ack : true;
   }
 
   dispatch(action, args = {}, expectsAck = false) {

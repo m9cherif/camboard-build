@@ -1,7 +1,7 @@
 import {
   clamp, orderQuad, polygonArea, quadQuality, pointInPolygon, lineIntersection,
   polygonCentroid, isConvex, dist, pointLineDistance,
-} from './geometry.js?v=0.4.15';
+} from './geometry.js?v=0.4.17';
 
 export function toGray(image, maxDim = 256) {
   const scale = Math.min(1, maxDim / Math.max(image.width, image.height));
@@ -186,7 +186,7 @@ export function minAreaQuad(points) {
 }
 
 function brightComponentQuad(gray, w, h, sat) {
-  const thr = Math.max(otsu(gray), 0) * 0.82;
+  const thr = Math.max(otsu(gray), 1) * 0.56;
   const mean = gray.reduce((s, v) => s + v, 0) / gray.length;
   const mask = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
@@ -194,7 +194,7 @@ function brightComponentQuad(gray, w, h, sat) {
       const i = y * w + x;
       const local = boxMean(sat, w, h, x, y, Math.max(3, (w * 0.05) | 0));
       const v = gray[i];
-      if (v > thr && v > mean * 1.02 && v > local * 0.94) mask[i] = 1;
+      if (v > thr && v > mean * 0.55 && v > local * 0.82) mask[i] = 1;
     }
   }
   const comps = connectedComponents(mask, w, h, Math.max(24, (w * h * 0.01) | 0));
@@ -296,29 +296,28 @@ function morphMask(mask, w, h, r, dilate) {
 }
 
 function maskQuads(gray, w, h) {
-  const thr = otsu(gray);
+  const otsuThr = otsu(gray);
   const minSize = Math.max(20, (w * h * 0.004) | 0);
   const candidates = [];
   for (const polarity of ['bright', 'dark']) {
-    const raw = new Uint8Array(w * h);
-    let total = 0;
-    for (let i = 0; i < gray.length; i++) {
-      const on = polarity === 'bright' ? gray[i] > thr : gray[i] < thr;
-      if (on) { raw[i] = 1; total++; }
-    }
-    if (total < minSize) continue;
-    const mask = morphMask(morphMask(raw, w, h, 1, true), w, h, 1, false);
-    const comps = connectedComponents(mask, w, h, minSize).sort((a, b) => b.size - a.size);
-    for (const c of comps.slice(0, 8)) {
-      const pixels = c.pixels.map((idx) => [idx % w, (idx / w) | 0]);
-      const rect = minAreaQuad(pixels);
-      if (rect) candidates.push({ quad: rect.corners, size: c.size, area: rect.area, source: `mask-${polarity}` });
-    }
-    if (total > w * h * 0.06) {
-      const pixels = [];
-      for (let i = 0; i < mask.length; i++) if (mask[i]) pixels.push([i % w, (i / w) | 0]);
-      const rect = minAreaQuad(pixels);
-      if (rect) candidates.push({ quad: rect.corners, size: total, area: rect.area, source: `mask-all-${polarity}` });
+    const thresholds = polarity === 'bright'
+      ? [otsuThr, Math.max(24, Math.round(otsuThr * 0.56))]
+      : [otsuThr, Math.min(231, Math.round(otsuThr + (255 - otsuThr) * 0.44))];
+    for (const thr of thresholds) {
+      const raw = new Uint8Array(w * h);
+      let total = 0;
+      for (let i = 0; i < gray.length; i++) {
+        const on = polarity === 'bright' ? gray[i] > thr : gray[i] < thr;
+        if (on) { raw[i] = 1; total++; }
+      }
+      if (total < minSize) continue;
+      const mask = morphMask(morphMask(raw, w, h, 1, true), w, h, 1, false);
+      const comps = connectedComponents(mask, w, h, minSize).sort((a, b) => b.size - a.size);
+      for (const c of comps.slice(0, 8)) {
+        const pixels = c.pixels.map((idx) => [idx % w, (idx / w) | 0]);
+        const rect = minAreaQuad(pixels);
+        if (rect) candidates.push({ quad: rect.corners, size: c.size, area: rect.area, source: `mask-${polarity}` });
+      }
     }
   }
   return candidates;
@@ -338,6 +337,7 @@ function edgeLineQuads(w, h, mag, dir) {
   const RB = Math.ceil((2 * diag) / BW) + 1;
   const acc = new Float32Array(T * RB);
   const edgeThr = Math.max(14, percentile(mag, 0.78));
+  const edgePoints = [];
   let edges = 0;
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
@@ -346,6 +346,7 @@ function edgeLineQuads(w, h, mag, dir) {
       edges++;
       let a = dir[i] % Math.PI;
       if (a < 0) a += Math.PI;
+      edgePoints.push([x, y, a]);
       const centerT = Math.round(a / DEG);
       const rho = x * Math.cos(a) + y * Math.sin(a);
       const centerB = Math.max(0, Math.min(RB - 1, Math.round((rho + diag) / BW)));
@@ -383,7 +384,30 @@ function edgeLineQuads(w, h, mag, dir) {
     const rho = p.rb * BW - diag;
     return { a, p: [rho * Math.cos(a), rho * Math.sin(a)], n: p.n };
   };
-  const lines = separated.map(toLine);
+  const fitLine = (line) => {
+    let fit = { a: line.a, p: line.p, n: line.n };
+    for (let pass = 0; pass < 2; pass++) {
+      const nx = Math.cos(fit.a), ny = Math.sin(fit.a);
+      const tol = pass === 0 ? Math.max(2.5, BW * 1.2) : 1.8;
+      let sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0, count = 0;
+      for (const [x, y, pa] of edgePoints) {
+        const dx = x - fit.p[0], dy = y - fit.p[1];
+        if (Math.abs(dx * nx + dy * ny) > tol) continue;
+        if (angleDistance(pa, fit.a) > 0.34) continue;
+        sx += x; sy += y; sxx += x * x; sxy += x * y; syy += y * y; count++;
+      }
+      if (count < 8) break;
+      const mx = sx / count, my = sy / count;
+      const vx = sxx / count - mx * mx;
+      const vxy = sxy / count - mx * my;
+      const vy = syy / count - my * my;
+      if (vx + vy < 1) break;
+      const tangent = 0.5 * Math.atan2(2 * vxy, vx - vy);
+      fit = { a: tangent + Math.PI / 2, p: [mx, my], n: line.n };
+    }
+    return fit;
+  };
+  const lines = separated.map((p) => fitLine(toLine(p)));
   const horiz = lines.filter((l) => angleDistance(l.a, Math.PI / 2) <= 0.48).slice(0, 12);
   const vert = lines.filter((l) => angleDistance(l.a, 0) <= 0.48).slice(0, 12);
   const candidates = [];
@@ -428,7 +452,7 @@ export function scoreQuad(quad, ctx) {
   const q = orderQuad(quad);
   const area = polygonArea(q);
   const frac = area / (w * h);
-  if (frac < 0.05 || frac > 0.998) return { score: 0, frac };
+  if (frac < 0.05 || frac > 0.94) return { score: 0, frac, ringScore: 0 };
   const { score: quality, rectangularity } = quadQuality(q);
   let insideSum = 0, insideN = 0, outsideSum = 0, outsideN = 0;
   const step = Math.max(1, Math.floor(Math.min(w, h) / 40));
@@ -440,8 +464,43 @@ export function scoreQuad(quad, ctx) {
     }
   }
   const inside = insideSum / Math.max(insideN, 1);
-  const outside = outsideSum / Math.max(outsideN, 1);
-  const contrast = clamp((inside - outside) / 60, 0, 1);
+  const outside = outsideN ? outsideSum / outsideN : inside;
+  const outsideReliable = outsideN >= Math.max(8, (insideN + outsideN) * 0.03);
+  const contrast = outsideReliable ? clamp(Math.abs(inside - outside) / 55, 0, 1) : 0;
+
+  const cx = q.reduce((sum, p) => sum + p[0], 0) / 4;
+  const cy = q.reduce((sum, p) => sum + p[1], 0) / 4;
+  const offset = clamp(Math.round(Math.min(w, h) * 0.018), 2, 5);
+  const sideScores = [];
+  for (let e = 0; e < 4; e++) {
+    const a = q[e];
+    const b = q[(e + 1) % 4];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    let nx = dy / len, ny = -dx / len;
+    if ((((a[0] + b[0]) / 2) - cx) * nx + (((a[1] + b[1]) / 2) - cy) * ny < 0) { nx = -nx; ny = -ny; }
+    const diffs = [];
+    const samples = 24;
+    for (let s = 0; s < samples; s++) {
+      const t = 0.12 + (0.76 * (s + 0.5)) / samples;
+      const px = a[0] + dx * t;
+      const py = a[1] + dy * t;
+      const inX = Math.round(px - nx * offset);
+      const inY = Math.round(py - ny * offset);
+      const outX = Math.round(px + nx * offset);
+      const outY = Math.round(py + ny * offset);
+      if (inX < 0 || inY < 0 || inX >= w || inY >= h || outX < 0 || outY < 0 || outX >= w || outY >= h) continue;
+      diffs.push(Math.abs(gray[inY * w + inX] - gray[outY * w + outX]));
+    }
+    if (!diffs.length) { sideScores.push(0); continue; }
+    diffs.sort((x, y) => x - y);
+    const med = diffs[Math.floor(diffs.length * 0.5)];
+    sideScores.push(clamp(med / 48, 0, 1));
+  }
+  const ringMean = sideScores.reduce((s, v) => s + v, 0) / 4;
+  const sortedSides = [...sideScores].sort((a, b) => a - b);
+  const ringScore = ringMean * 0.55 + ((sortedSides[0] + sortedSides[1]) / 2) * 0.45;
+
   const edgeHit = q.map((p, i) => {
     const n = q[(i + 1) % 4];
     const samples = 30;
@@ -463,10 +522,13 @@ export function scoreQuad(quad, ctx) {
   });
   const edgeScore = edgeHit.reduce((s, v) => s + v, 0) / 4;
   const shapeScore = clamp(quality, 0, 1);
-  const areaScore = clamp(1 - Math.abs(frac - 0.45) / 0.5, 0, 1);
+  const areaScore = clamp(frac / 0.32, 0, 1) * clamp((0.95 - frac) / 0.09, 0, 1);
   const rectangularBonus = clamp((rectangularity - 0.6) / 0.4, 0, 1);
-  const score = edgeScore * 0.34 + shapeScore * 0.24 + contrast * 0.16 + areaScore * 0.16 + rectangularBonus * 0.1;
-  return { score, frac, inside, outside, contrast, edgeScore, shapeScore, rectangularity };
+  const nearFrame = q.some(([x, y]) => x <= 1.5 || y <= 1.5 || x >= w - 2.5 || y >= h - 2.5);
+  const framePenalty = nearFrame ? 0.72 : 1;
+  const score = (ringScore * 0.28 + edgeScore * 0.2 + shapeScore * 0.22
+    + contrast * 0.12 + areaScore * 0.1 + rectangularBonus * 0.08) * framePenalty;
+  return { score, frac, inside, outside, contrast, ringScore, edgeScore, shapeScore, rectangularity };
 }
 
 export function refineCorners(quad, ctx, search = 0.035) {
@@ -542,9 +604,10 @@ export class BoardDetector {
     for (const candidate of scored.slice(1)) {
       const area = polygonArea(candidate.quad);
       if (area < bestArea * 1.12 || area <= outerArea) continue;
-      if (candidate.frac > 0.94) continue;
+      if (candidate.frac > 0.92) continue;
       if (candidate.shapeScore < 0.6 || candidate.edgeScore < Math.max(0.24, best.edgeScore * 0.52)) continue;
-      if (candidate.score < best.score * 0.62) continue;
+      if ((candidate.ringScore || 0) < 0.22) continue;
+      if (candidate.score < best.score * 0.7) continue;
       if (containmentRatio(candidate.quad, best.quad) < 0.92) continue;
       outerChoice = candidate;
       outerArea = area;

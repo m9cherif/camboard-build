@@ -56,3 +56,72 @@ test('DeviceController rejects invalid tokens immediately', async () => {
     globalThis.WebSocket = previous;
   }
 });
+
+class FakeNativeWebview {
+  constructor() {
+    this.listeners = new Set();
+    this.sent = [];
+  }
+  addEventListener(type, callback) {
+    if (type === 'message') this.listeners.add(callback);
+  }
+  removeEventListener(type, callback) {
+    if (type === 'message') this.listeners.delete(callback);
+  }
+  postMessage(message) {
+    this.sent.push(message);
+  }
+  receive(data) {
+    for (const listener of this.listeners) listener({ data });
+  }
+}
+
+test('DeviceController uses the built-in Windows transport without WebSocket or token', async () => {
+  const previousWindow = globalThis.window;
+  const previousWebSocket = globalThis.WebSocket;
+  const webview = new FakeNativeWebview();
+  globalThis.window = { __camboardDesktop: true, chrome: { webview } };
+  globalThis.WebSocket = class {
+    constructor() { throw new Error('WebSocket should not be used in the Windows app'); }
+  };
+  try {
+    const controller = new DeviceController();
+    assert.equal(controller.nativeAvailable, true);
+    const pending = controller.connect();
+    assert.deepEqual(webview.sent[0], { type: 'hello', client: 'windows-desktop', version: 2 });
+    const device = { host: 'desktop', backend: 'native-windows', screen: { width: 1920, height: 1080 } };
+    webview.receive({ type: 'welcome', device });
+    assert.deepEqual(await pending, device);
+    assert.equal(controller.connected, true);
+
+    const click = controller.click('right');
+    assert.deepEqual(webview.sent[1], { type: 'cmd', id: 1, action: 'pointer.click', args: { button: 'right' } });
+    webview.receive({ type: 'ack', id: 1, result: true });
+    assert.equal(await click, true);
+
+    const typing = controller.type('hello');
+    assert.deepEqual(webview.sent[2], { type: 'cmd', id: 2, action: 'key.type', args: { text: 'hello' } });
+    webview.receive({ type: 'error', id: 2, message: 'clipboard busy' });
+    await assert.rejects(typing, /clipboard busy/);
+
+    controller.disconnect();
+    assert.equal(controller.connected, false);
+    assert.equal(controller.state, 'idle');
+    assert.equal(webview.listeners.size, 0);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.WebSocket = previousWebSocket;
+  }
+});
+
+test('DeviceController falls back to WebSocket when the desktop bridge is unavailable', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { __camboardDesktop: true };
+  try {
+    const controller = new DeviceController({ controlUrl: 'ws://127.0.0.1:8765', controlToken: 'secret' });
+    assert.equal(controller.nativeAvailable, false);
+    assert.equal(controller.url, 'ws://127.0.0.1:8765');
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

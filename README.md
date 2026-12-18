@@ -43,7 +43,7 @@ The **AI helper** and AI-assisted board/fingertip detection use NVIDIA through t
 ## Browser app
 
 ```bash
-cd web && bun test          # 49 unit tests, no dependencies
+cd web && bun test          # 79 unit tests, no dependencies
 python3 -m http.server 8080 # then open http://localhost:8080/
 ```
 
@@ -74,11 +74,11 @@ flutter run -d windows   # Windows
 flutter run -d <android> # Android
 ```
 
-The app does live board detection (local + optional Ollama), calibration, marker tracking, ink, dwell click/scroll, and bridge control. On Android add camera permission to `android/app/src/main/AndroidManifest.xml`; on Windows enable camera privacy permission.
+The app does live board detection (local + optional Ollama), calibration, marker tracking, ink, dwell click/scroll, and bridge control. The Windows app includes built-in device control through WebView2, so no Python bridge or pairing token is needed. On Android add camera permission to `android/app/src/main/AndroidManifest.xml`; on Windows enable camera privacy permission.
 
 ## Device control bridge
 
-The Python agent exposes a token-authenticated WebSocket (`--serve`, `--token`). The web and Flutter clients send `{"type":"cmd","action":"pointer.move","args":{"x":0.5,"y":0.4}}` and receive `ack`/`error`. Control actions are allowlisted, and launching apps requires an explicit allowlist. See `system/DEPLOYMENT.md`.
+In the Windows app, `flutter/lib/device_bridge.dart` provides built-in native control over WebView2 `postMessage`, so control connects automatically without a token, local server, or mixed-content WebSocket. In a browser, the Python agent exposes a token-authenticated WebSocket (`--serve`, `--token`). Both transports send `{"type":"cmd","action":"pointer.move","args":{"x":0.5,"y":0.4}}` and receive `ack`/`error`. Control actions are allowlisted, and launching apps requires an explicit allowlist. See `system/DEPLOYMENT.md`.
 
 ## Tests
 

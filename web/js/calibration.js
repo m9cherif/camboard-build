@@ -1,5 +1,5 @@
-import { orderQuad, homographyFromQuads, applyHomography, invertHomography, pointInPolygon, quadQuality } from './geometry.js?v=0.4.15';
-import { STORAGE, loadJSON, saveJSON } from './config.js?v=0.4.15';
+import { orderQuad, homographyFromQuads, applyHomography, invertHomography, pointInPolygon, quadQuality } from './geometry.js?v=0.4.17';
+import { STORAGE, loadJSON, saveJSON } from './config.js?v=0.4.17';
 
 export class Calibration {
   constructor(store = { corners: null, homography: null, source: null, savedAt: null, score: 0 }) {

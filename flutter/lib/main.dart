@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import 'device_bridge.dart';
 import 'updater.dart';
 
 const String _siteUrl = 'https://camboard.chrif.net/';
+const String _desktopBridgeScript = '''
+window.__camboardDesktop = true;
+''';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -38,6 +43,10 @@ class CamBoardWebPage extends StatefulWidget {
 
 class _CamBoardWebPageState extends State<CamBoardWebPage> {
   final WebviewController _webview = WebviewController();
+  late final NativeControlBridge _nativeBridge = NativeControlBridge(_postNativeMessage);
+  StreamSubscription<String>? _urlSubscription;
+  StreamSubscription<dynamic>? _messageSubscription;
+  String _currentUrl = '';
   bool _ready = false;
   String? _error;
   String? _updateMessage;
@@ -53,13 +62,37 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
 
   @override
   void dispose() {
+    _urlSubscription?.cancel();
+    _messageSubscription?.cancel();
     _webview.dispose();
     super.dispose();
+  }
+
+  bool _isTrustedHost(String? host) {
+    final String normalized = (host ?? '').toLowerCase();
+    return normalized == 'camboard.chrif.net' || normalized == 'www.camboard.chrif.net';
+  }
+
+  bool _isTrustedUrl(String url) {
+    final Uri? uri = Uri.tryParse(url);
+    return uri != null && uri.scheme == 'https' && _isTrustedHost(uri.host);
+  }
+
+  Future<void> _postNativeMessage(Map<String, dynamic> message) async {
+    await _webview.postWebMessage(jsonEncode(message));
+  }
+
+  void _onWebMessage(dynamic message) {
+    if (!_isTrustedUrl(_currentUrl)) return;
+    unawaited(_nativeBridge.handle(message));
   }
 
   Future<void> _initWebView() async {
     try {
       await _webview.initialize();
+      _urlSubscription = _webview.url.listen((String url) => _currentUrl = url);
+      _messageSubscription = _webview.webMessage.listen(_onWebMessage);
+      await _webview.addScriptToExecuteOnDocumentCreated(_desktopBridgeScript);
       await _webview.setBackgroundColor(Colors.white);
       await _webview.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
       await _webview.loadUrl(_siteUrl);
@@ -78,8 +111,8 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
     WebviewPermissionKind kind,
     bool isUserInitiated,
   ) async {
-    final host = Uri.tryParse(url)?.host.toLowerCase();
-    if (host != 'camboard.chrif.net' && host != 'www.camboard.chrif.net') {
+    final Uri? uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || !_isTrustedHost(uri.host)) {
       return WebviewPermissionDecision.deny;
     }
     if (kind == WebviewPermissionKind.camera || kind == WebviewPermissionKind.microphone) {

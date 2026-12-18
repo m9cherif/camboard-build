@@ -1,6 +1,6 @@
-import { clamp, KalmanFilter, dist } from './geometry.js?v=0.4.15';
-import { connectedComponents } from './detector.js?v=0.4.15';
-import { OneEuroFilter, AdaptiveGate, refineCentroid } from './precision.js?v=0.4.15';
+import { clamp, KalmanFilter, dist } from './geometry.js?v=0.4.17';
+import { connectedComponents } from './detector.js?v=0.4.17';
+import { OneEuroFilter, AdaptiveGate, refineCentroid } from './precision.js?v=0.4.17';
 
 export function rgbToHsv(r, g, b) {
   r /= 255; g /= 255; b /= 255;

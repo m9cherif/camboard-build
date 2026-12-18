@@ -204,3 +204,51 @@ test('BoardDetector detects the full light laptop screen instead of its white pa
     assert.ok(Math.hypot(x - expected[i][0], y - expected[i][1]) < 24, `corner ${i} matched a page edge instead of the screen: ${x},${y}`);
   });
 });
+
+function synthLaptopUiScene({ width = 480, height = 270, screen = [[38, 22], [444, 26], [438, 246], [42, 242]] }) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  const o = orderQuad(screen);
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const inPoly = (x, y, q) => {
+    let c = false;
+    for (let i = 0, j = 3; i < 4; j = i++) {
+      const [xi, yi] = q[i];
+      const [xj, yj] = q[j];
+      if (((yi > y) !== (yj > y)) && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-9) + xi) c = !c;
+    }
+    return c;
+  };
+  const cx = o.reduce((sum, p) => sum + p[0], 0) / 4;
+  const cy = o.reduce((sum, p) => sum + p[1], 0) / 4;
+  const inner = o.map(([x, y]) => [cx + (x - cx) * 0.95, cy + (y - cy) * 0.93]);
+  const bezel = o.map(([x, y]) => [cx + (x - cx) * 1.03, cy + (y - cy) * 1.04]);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let v = 48 + (x / width) * 18 - (y / height) * 12 + (rnd() - 0.5) * 14;
+      if (inPoly(x, y, bezel)) v = 20 + (rnd() - 0.5) * 10;
+      if (inPoly(x, y, o)) {
+        v = 215 + (rnd() - 0.5) * 18;
+        if (y < inner[0][1] + 14) v = 74;
+        if (x < inner[0][0] + 105 && y > inner[0][1] + 14) v = 236;
+        if (x > inner[0][0] + 16 && x < inner[0][0] + 90 && y > inner[0][1] + 52 && y < inner[0][1] + 120) v = 54;
+        if ((((x * 3 + y * 7) | 0) % 29) === 0 && y > inner[0][1] + 20) v -= 55;
+      }
+      const i = (y * width + x) * 4;
+      data[i] = Math.max(0, Math.min(255, v)); data[i + 1] = Math.max(0, Math.min(255, v)); data[i + 2] = Math.max(0, Math.min(255, v)); data[i + 3] = 255;
+    }
+  }
+  return { data, width, height };
+}
+
+test('BoardDetector finds the full laptop screen with dark header, sidebar and preview card', () => {
+  const truth = [[38, 22], [444, 26], [438, 246], [42, 242]];
+  const result = new BoardDetector().analyze(synthLaptopUiScene({ screen: truth }));
+  assert.ok(result.found, 'laptop screen should be found');
+  const expected = orderQuad(truth);
+  const actual = orderQuad(result.quad);
+  actual.forEach(([x, y], i) => {
+    const error = Math.hypot(x - expected[i][0], y - expected[i][1]);
+    assert.ok(error < 12, `corner ${i} off by ${error.toFixed(1)}px: ${x.toFixed(1)},${y.toFixed(1)}`);
+  });
+});
