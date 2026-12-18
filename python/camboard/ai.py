@@ -1,8 +1,8 @@
-"""Keyless AI providers.
+"""AI providers for board detection and setup assistance.
 
-CamBoard never requires an API key. Board corners can be seeded by a local Ollama
-vision model (default) and refined afterwards with classical vision, so precision does
-not depend on the model. Pollinations provides a keyless text assistant for setup help.
+Board corners can be seeded by a local Ollama vision model and refined afterwards with
+classical vision, so precision does not depend on the model. Pollinations Classic provides
+a keyless, rate-limited text-only setup assistant.
 """
 
 from __future__ import annotations
@@ -25,6 +25,9 @@ except ImportError:  # pragma: no cover
     cv2 = None
 
 
+NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+NVIDIA_PROXY = "https://camboard.chrif.net/web/api/nvidia.php"
+
 PROMPT = (
     "You are a precise computer-vision assistant. The image is a camera view of a projector screen or whiteboard. "
     "Locate the four outermost corners of the board surface (not the room, walls or table). "
@@ -35,9 +38,10 @@ PROMPT = (
 )
 
 
-def _post_json(url: str, payload: dict, timeout: float = 60.0) -> dict:
+def _post_json(url: str, payload: dict, timeout: float = 60.0, headers: dict[str, str] | None = None) -> dict:
     body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    request_headers = {"Content-Type": "application/json", **(headers or {})}
+    request = urllib.request.Request(url, data=body, headers=request_headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -115,10 +119,67 @@ class AIResult:
 
 
 class AIProvider:
-    def __init__(self, ollama_base: str = "http://127.0.0.1:11434", ollama_model: str = "llava", pollinations_base: str = "https://text.pollinations.ai"):
+    def __init__(
+        self,
+        ollama_base: str = "http://127.0.0.1:11434",
+        ollama_model: str = "llava",
+        pollinations_base: str = "https://text.pollinations.ai",
+        pollinations_model: str = "openai",
+        ai_order: Sequence[str] | None = None,
+        nvidia_proxy: str = NVIDIA_PROXY,
+        nvidia_model: str = NVIDIA_MODEL,
+    ):
         self.ollama_base = ollama_base.rstrip("/")
         self.ollama_model = ollama_model
         self.pollinations_base = pollinations_base.rstrip("/")
+        self.pollinations_model = pollinations_model or "openai"
+        self.ai_order = list(ai_order) if ai_order else ["nvidia", "ollama", "pollinations"]
+        self.nvidia_proxy = nvidia_proxy or NVIDIA_PROXY
+        self.nvidia_model = nvidia_model or NVIDIA_MODEL
+
+    def nvidia_available(self) -> bool:
+        separator = "&" if "?" in self.nvidia_proxy else "?"
+        try:
+            data = _get_json(f"{self.nvidia_proxy}{separator}health=1")
+            return bool(data.get("ok"))
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, AttributeError):
+            return False
+
+    def nvidia_chat(self, messages: list[dict], max_tokens: int = 360) -> str:
+        data = _post_json(
+            self.nvidia_proxy,
+            {
+                "model": self.nvidia_model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.1,
+            },
+            timeout=30.0,
+        )
+        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        if isinstance(content, list):
+            content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        return str(content or "")
+
+    def nvidia_detect(self, frame: np.ndarray) -> AIResult:
+        if not self.nvidia_available():
+            return AIResult(None)
+        h, w = frame.shape[:2]
+        try:
+            text = self.nvidia_chat([{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": PROMPT.format(w=w, h=h)},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encode_png(frame)}"}},
+                ],
+            }], max_tokens=220)
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError):
+            return AIResult(None)
+        parsed = parse_quad_json(text, w, h)
+        if not parsed:
+            return AIResult(None)
+        quad, confidence = parsed
+        return AIResult([[x * w, y * h] for x, y in quad], confidence, "nvidia")
 
     def ollama_models(self) -> list[str]:
         try:
@@ -157,29 +218,78 @@ class AIProvider:
         return AIResult([[x * w, y * h] for x, y in quad], confidence, f"ollama:{model}")
 
     def detect_board(self, frame: np.ndarray) -> dict | None:
-        result = self.ollama_detect(frame)
-        if result.quad is None:
-            return None
-        return {"quad": result.quad, "confidence": result.confidence, "provider": result.provider}
+        order = [provider for provider in self.ai_order if provider in ("nvidia", "ollama")]
+        for provider in order:
+            result = self.nvidia_detect(frame) if provider == "nvidia" else self.ollama_detect(frame)
+            if result.quad is not None:
+                return {"quad": result.quad, "confidence": result.confidence, "provider": result.provider}
+        return None
 
     def ask(self, prompt: str, system: str = "You are the CamBoard setup assistant. Answer briefly and practically.") -> dict:
-        models = self.ollama_models()
-        if models:
-            model = self.ollama_model if self.ollama_model in models else models[0]
-            try:
-                data = _post_json(
-                    f"{self.ollama_base}/api/chat",
-                    {"model": model, "stream": False, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
-                )
-                return {"text": data.get("message", {}).get("content", ""), "provider": f"ollama:{model}"}
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-                pass
-        try:
-            data = _post_json(
-                f"{self.pollinations_base}/openai",
-                {"model": "openai", "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
-                timeout=30.0,
-            )
-            return {"text": data.get("choices", [{}])[0].get("message", {}).get("content", ""), "provider": "pollinations"}
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError) as error:
-            return {"text": "", "provider": "none", "error": str(error)}
+        order = [provider for provider in self.ai_order if provider in ("nvidia", "ollama", "pollinations")]
+        if not order:
+            return {"text": "", "provider": "none", "error": "No AI helper available."}
+        errors: list[str] = []
+        for provider in order:
+            if provider == "nvidia":
+                try:
+                    text = self.nvidia_chat([
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ])
+                    if text:
+                        return {"text": text, "provider": "nvidia"}
+                    errors.append("nvidia: empty reply")
+                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError) as error:
+                    errors.append(f"nvidia: {error}")
+            elif provider == "ollama":
+                models = self.ollama_models()
+                if not models:
+                    errors.append("ollama: unavailable")
+                    continue
+                model = self.ollama_model if self.ollama_model in models else models[0]
+                try:
+                    data = _post_json(
+                        f"{self.ollama_base}/api/chat",
+                        {"model": model, "stream": False, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
+                    )
+                    text = data.get("message", {}).get("content", "")
+                    if text:
+                        return {"text": text, "provider": f"ollama:{model}"}
+                    errors.append("ollama: empty reply")
+                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as error:
+                    errors.append(f"ollama: {error}")
+            elif provider == "pollinations":
+                legacy = "text.pollinations.ai" in self.pollinations_base
+                try:
+                    url = (
+                        f"{self.pollinations_base}/openai"
+                        if legacy
+                        else f"{self.pollinations_base}/v1/chat/completions"
+                    )
+                    data = _post_json(
+                        url,
+                        {
+                            "model": self.pollinations_model,
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                        },
+                        timeout=30.0,
+                    )
+                    text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if text:
+                        return {"text": text, "provider": "pollinations"}
+                    errors.append("pollinations: empty reply")
+                except urllib.error.HTTPError as error:
+                    detail = ""
+                    try:
+                        body = error.read().decode("utf-8")
+                        parsed = json.loads(body)
+                        detail = parsed.get("error", {}).get("message", body)
+                    except (ValueError, AttributeError):
+                        detail = str(error)
+                    retry = error.headers.get("Retry-After") if error.headers else None
+                    hint = f" (retry in {retry}s)" if retry else ""
+                    errors.append(f"pollinations: HTTP {error.code}: {detail}{hint}")
+                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError) as error:
+                    errors.append(f"pollinations: {error}")
+        return {"text": "", "provider": "none", "error": "; ".join(errors) or "No assistant provider available"}

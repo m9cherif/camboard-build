@@ -1,7 +1,7 @@
 import {
   clamp, orderQuad, polygonArea, quadQuality, pointInPolygon, lineIntersection,
   polygonCentroid, isConvex, dist, pointLineDistance,
-} from './geometry.js';
+} from './geometry.js?v=0.4.15';
 
 export function toGray(image, maxDim = 256) {
   const scale = Math.min(1, maxDim / Math.max(image.width, image.height));
@@ -265,12 +265,170 @@ function houghQuad(gray, w, h, mag) {
   return [{ quad: corners, size: edges.length, area: polygonArea(corners) }];
 }
 
+function morphMask(mask, w, h, r, dilate) {
+  const tmp = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let v = dilate ? 0 : 1;
+      for (let dx = -r; dx <= r; dx++) {
+        const xx = clamp(x + dx, 0, w - 1);
+        const m = mask[y * w + xx];
+        if (dilate && m) { v = 1; break; }
+        if (!dilate && !m) { v = 0; break; }
+      }
+      tmp[y * w + x] = v;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let v = dilate ? 0 : 1;
+      for (let dy = -r; dy <= r; dy++) {
+        const yy = clamp(y + dy, 0, h - 1);
+        const m = tmp[yy * w + x];
+        if (dilate && m) { v = 1; break; }
+        if (!dilate && !m) { v = 0; break; }
+      }
+      out[y * w + x] = v;
+    }
+  }
+  return out;
+}
+
+function maskQuads(gray, w, h) {
+  const thr = otsu(gray);
+  const minSize = Math.max(20, (w * h * 0.004) | 0);
+  const candidates = [];
+  for (const polarity of ['bright', 'dark']) {
+    const raw = new Uint8Array(w * h);
+    let total = 0;
+    for (let i = 0; i < gray.length; i++) {
+      const on = polarity === 'bright' ? gray[i] > thr : gray[i] < thr;
+      if (on) { raw[i] = 1; total++; }
+    }
+    if (total < minSize) continue;
+    const mask = morphMask(morphMask(raw, w, h, 1, true), w, h, 1, false);
+    const comps = connectedComponents(mask, w, h, minSize).sort((a, b) => b.size - a.size);
+    for (const c of comps.slice(0, 8)) {
+      const pixels = c.pixels.map((idx) => [idx % w, (idx / w) | 0]);
+      const rect = minAreaQuad(pixels);
+      if (rect) candidates.push({ quad: rect.corners, size: c.size, area: rect.area, source: `mask-${polarity}` });
+    }
+    if (total > w * h * 0.06) {
+      const pixels = [];
+      for (let i = 0; i < mask.length; i++) if (mask[i]) pixels.push([i % w, (i / w) | 0]);
+      const rect = minAreaQuad(pixels);
+      if (rect) candidates.push({ quad: rect.corners, size: total, area: rect.area, source: `mask-all-${polarity}` });
+    }
+  }
+  return candidates;
+}
+
+function angleDistance(a, b) {
+  const norm = (v) => ((v % Math.PI) + Math.PI) % Math.PI;
+  const d = Math.abs(norm(a) - norm(b));
+  return Math.min(d, Math.PI - d);
+}
+
+function edgeLineQuads(w, h, mag, dir) {
+  const DEG = Math.PI / 90;
+  const T = 90;
+  const diag = Math.hypot(w, h);
+  const BW = 3;
+  const RB = Math.ceil((2 * diag) / BW) + 1;
+  const acc = new Float32Array(T * RB);
+  const edgeThr = Math.max(14, percentile(mag, 0.78));
+  let edges = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (mag[i] < edgeThr) continue;
+      edges++;
+      let a = dir[i] % Math.PI;
+      if (a < 0) a += Math.PI;
+      const centerT = Math.round(a / DEG);
+      const rho = x * Math.cos(a) + y * Math.sin(a);
+      const centerB = Math.max(0, Math.min(RB - 1, Math.round((rho + diag) / BW)));
+      for (let dth = -1; dth <= 1; dth++) {
+        const tb = ((centerT + dth) % T + T) % T;
+        const tw = dth === 0 ? 1 : 0.6;
+        for (let db = -1; db <= 1; db++) {
+          const rb = Math.max(0, Math.min(RB - 1, centerB + db));
+          acc[tb * RB + rb] += tw * (db === 0 ? 1 : 0.7);
+        }
+      }
+    }
+  }
+  if (edges < 30) return [];
+  const peaks = [];
+  for (let tb = 0; tb < T; tb++) {
+    for (let rb = 0; rb < RB; rb++) {
+      const n = acc[tb * RB + rb];
+      if (n < 10) continue;
+      peaks.push({ tb, rb, n });
+    }
+  }
+  peaks.sort((a, b) => b.n - a.n);
+  const separated = [];
+  for (const p of peaks) {
+    if (separated.some((q) => {
+      const dt = Math.min(Math.abs(p.tb - q.tb), T - Math.abs(p.tb - q.tb));
+      return dt <= 2 && Math.abs(p.rb - q.rb) <= 2;
+    })) continue;
+    separated.push(p);
+    if (separated.length >= 90) break;
+  }
+  const toLine = (p) => {
+    const a = p.tb * DEG;
+    const rho = p.rb * BW - diag;
+    return { a, p: [rho * Math.cos(a), rho * Math.sin(a)], n: p.n };
+  };
+  const lines = separated.map(toLine);
+  const horiz = lines.filter((l) => angleDistance(l.a, Math.PI / 2) <= 0.48).slice(0, 12);
+  const vert = lines.filter((l) => angleDistance(l.a, 0) <= 0.48).slice(0, 12);
+  const candidates = [];
+  const addQuad = (cornerList, support) => {
+    if (cornerList.some((c) => !c || !Number.isFinite(c[0]) || !Number.isFinite(c[1]))) return;
+    const corners = orderQuad(cornerList);
+    if (!isConvex(corners)) return;
+    const area = polygonArea(corners);
+    const frac = area / (w * h);
+    if (frac < 0.04 || frac > 0.995) return;
+    const outside = corners.some(([x, y]) => x < -w * 0.15 || y < -h * 0.15 || x > w * 1.15 || y > h * 1.15);
+    if (outside) return;
+    candidates.push({ quad: corners, size: support, area, source: 'edges' });
+  };
+  const intersect = (l1, l2) => {
+    const d1 = [-Math.sin(l1.a), Math.cos(l1.a)];
+    const d2 = [-Math.sin(l2.a), Math.cos(l2.a)];
+    return lineIntersection(l1.p, [l1.p[0] + d1[0], l1.p[1] + d1[1]], l2.p, [l2.p[0] + d2[0], l2.p[1] + d2[1]]);
+  };
+  for (let hi = 0; hi < horiz.length; hi++) {
+    for (let hj = hi + 1; hj < horiz.length; hj++) {
+      const h1 = horiz[hi], h2 = horiz[hj];
+      if (angleDistance(h1.a, h2.a) > 0.32) continue;
+      for (let vi = 0; vi < vert.length; vi++) {
+        for (let vj = vi + 1; vj < vert.length; vj++) {
+          const v1 = vert[vi], v2 = vert[vj];
+          if (angleDistance(v1.a, v2.a) > 0.32) continue;
+          if (Math.abs(angleDistance(h1.a, v1.a) - Math.PI / 2) > 0.35) continue;
+          if (Math.abs(angleDistance(h2.a, v2.a) - Math.PI / 2) > 0.35) continue;
+          const corners = [intersect(h1, v1), intersect(h1, v2), intersect(h2, v2), intersect(h2, v1)].filter(Boolean);
+          if (corners.length === 4) addQuad(corners, h1.n + h2.n + v1.n + v2.n);
+        }
+      }
+    }
+  }
+  candidates.sort((a, b) => b.size - a.size);
+  return candidates.slice(0, 512);
+}
+
 export function scoreQuad(quad, ctx) {
   const { gray, w, h, sat, mag } = ctx;
   const q = orderQuad(quad);
   const area = polygonArea(q);
   const frac = area / (w * h);
-  if (frac < 0.05 || frac > 0.985) return { score: 0, frac };
+  if (frac < 0.05 || frac > 0.998) return { score: 0, frac };
   const { score: quality, rectangularity } = quadQuality(q);
   let insideSum = 0, insideN = 0, outsideSum = 0, outsideN = 0;
   const step = Math.max(1, Math.floor(Math.min(w, h) / 40));
@@ -308,7 +466,7 @@ export function scoreQuad(quad, ctx) {
   const areaScore = clamp(1 - Math.abs(frac - 0.45) / 0.5, 0, 1);
   const rectangularBonus = clamp((rectangularity - 0.6) / 0.4, 0, 1);
   const score = edgeScore * 0.34 + shapeScore * 0.24 + contrast * 0.16 + areaScore * 0.16 + rectangularBonus * 0.1;
-  return { score, frac, inside, outside, contrast, edgeScore };
+  return { score, frac, inside, outside, contrast, edgeScore, shapeScore, rectangularity };
 }
 
 export function refineCorners(quad, ctx, search = 0.035) {
@@ -348,7 +506,7 @@ export class BoardDetector {
     const sat = integral(gray, w, h);
     const { mag, dir } = sobel(gray, w, h);
     const ctx = { gray, w, h, sat, mag, dir };
-    const candidates = [...brightComponentQuad(gray, w, h, sat), ...houghQuad(gray, w, h, mag)];
+    const candidates = [...brightComponentQuad(gray, w, h, sat), ...maskQuads(gray, w, h), ...edgeLineQuads(w, h, mag, dir), ...houghQuad(gray, w, h, mag)];
     const scored = candidates
       .map((c) => {
         const ordered = orderQuad(c.quad.map(([x, y]) => [x * (image.width / w), y * (image.height / h)]));
@@ -359,7 +517,39 @@ export class BoardDetector {
       .filter((c) => c.score > 0)
       .sort((a, b) => b.score - a.score);
     if (!scored.length) return { found: false, quad: null, score: 0, candidates: [] };
-    const best = scored[0];
+    const containmentRatio = (outer, inner) => {
+      const xs = inner.map((p) => p[0]);
+      const ys = inner.map((p) => p[1]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const steps = 16;
+      let insideInner = 0, insideOuter = 0;
+      for (let iy = 0; iy < steps; iy++) {
+        for (let ix = 0; ix < steps; ix++) {
+          const x = minX + ((ix + 0.5) / steps) * (maxX - minX);
+          const y = minY + ((iy + 0.5) / steps) * (maxY - minY);
+          if (!pointInPolygon(inner, x, y)) continue;
+          insideInner++;
+          if (pointInPolygon(outer, x, y)) insideOuter++;
+        }
+      }
+      return insideInner ? insideOuter / insideInner : 0;
+    };
+    let best = scored[0];
+    const bestArea = polygonArea(best.quad);
+    let outerArea = bestArea;
+    let outerChoice = null;
+    for (const candidate of scored.slice(1)) {
+      const area = polygonArea(candidate.quad);
+      if (area < bestArea * 1.12 || area <= outerArea) continue;
+      if (candidate.frac > 0.94) continue;
+      if (candidate.shapeScore < 0.6 || candidate.edgeScore < Math.max(0.24, best.edgeScore * 0.52)) continue;
+      if (candidate.score < best.score * 0.62) continue;
+      if (containmentRatio(candidate.quad, best.quad) < 0.92) continue;
+      outerChoice = candidate;
+      outerArea = area;
+    }
+    if (outerChoice) best = outerChoice;
     const refined = refineCorners(
       best.quad.map(([x, y]) => [x * (w / image.width), y * (h / image.height)]),
       ctx,
@@ -368,7 +558,7 @@ export class BoardDetector {
       refined.map(([x, y]) => [x * (w / image.width), y * (h / image.height)]),
       ctx,
     );
-    const finalQuad = refinedScore.score >= best.score ? refined : best.quad;
+    const finalQuad = refinedScore.score >= best.score && isConvex(refined) ? refined : best.quad;
     return {
       found: true,
       quad: finalQuad,

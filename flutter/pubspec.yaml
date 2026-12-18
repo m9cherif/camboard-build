@@ -12,6 +12,8 @@ dependencies:
   http: ^1.2.0
   web_socket_channel: ^3.0.0
   cupertino_icons: ^1.0.8
+  crypto: ^3.0.3
+  path: ^1.9.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

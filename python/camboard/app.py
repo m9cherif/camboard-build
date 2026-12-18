@@ -53,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target", default="red", help="marker color preset")
     parser.add_argument("--calibrate", action="store_true", help="calibrate four corners on launch")
     parser.add_argument("--serve", action="store_true", help="start the WebSocket control bridge and static web server")
+    parser.add_argument("--bridge-only", action="store_true", help="run the control bridge without opening the camera")
     parser.add_argument("--http-port", type=int, default=8080)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--token", default="")
@@ -82,6 +83,9 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     settings.ollama_model = args.ollama_model
     settings.target = args.target
     settings.serve = args.serve
+    settings.bridge_only = args.bridge_only
+    settings.calibrate = args.calibrate
+    settings.http_port = args.http_port
     settings.latency_ms = args.latency_ms
     settings.snap = args.snap or settings.snap
     settings.grid_size = args.grid_size
@@ -139,20 +143,31 @@ def run_selftest() -> int:
     return 0 if ok else 1
 
 
-def run_agent(settings: Settings) -> int:
+def wait_for_bridge() -> int:
+    print("Bridge-only mode active; press Ctrl+C to stop.")
     try:
-        import cv2
-    except ImportError:
-        print("OpenCV is required. Install with: pip install opencv-python", file=sys.stderr)
-        return 2
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 0
 
-    ai = None if not settings.ai else AIProvider(settings.ollama_base, settings.ollama_model)
+
+def run_agent(settings: Settings) -> int:
+    ai = None if not settings.ai else AIProvider(
+        ollama_base=settings.ollama_base,
+        ollama_model=settings.ollama_model,
+        pollinations_base=settings.pollinations_base,
+        pollinations_model=settings.pollinations_model,
+        ai_order=settings.ai_order,
+        nvidia_proxy=settings.nvidia_proxy,
+        nvidia_model=settings.nvidia_model,
+    )
     detector = BoardDetector(ai=ai)
     tracker = MarkerTracker(target=pick_preset(settings.target), min_blob=settings.min_blob)
     tracker.kalman.measurement_noise = settings.smoothing
     tracker.kalman.process_noise = settings.smoothing / 2
     calibration = Calibration.load(settings.calibration_path)
-    controller = DeviceController(enabled=settings.mouse, dry_run=settings.dry_run, allowlist=settings.launch_allowlist)
+    controller = DeviceController(enabled=settings.mouse or settings.serve or settings.bridge_only, dry_run=settings.dry_run, allowlist=settings.launch_allowlist)
     gestures = GestureEngine(
         dwell_ms=settings.dwell_ms,
         right_click_ms=settings.right_click_ms,
@@ -161,23 +176,45 @@ def run_agent(settings: Settings) -> int:
         enabled=settings.mode in ("click", "scroll"),
     )
 
-    if controller.enabled:
+    if settings.mouse and controller.enabled:
         gestures.on_click = lambda x, y: (controller.move(x, y), controller.click("left"))
         gestures.on_right_click = lambda x, y: (controller.move(x, y), controller.click("right"))
         gestures.on_scroll = lambda dy: controller.scroll(dy)
         gestures.set_mode(settings.mode)
 
-    if settings.serve:
-        bridge = BridgeServer(controller, host="0.0.0.0", port=settings.port, token=settings.token, static_root=Path(__file__).resolve().parents[2])
-        token = bridge.start(http_port=settings.http_port)
-        print(f"CamBoard bridge on ws://0.0.0.0:{settings.port}  token={token}")
-        print(f"Web app: http://{local_ip()}:{settings.http_port}/")
+    bridge = None
+    if settings.serve or settings.bridge_only:
+        bridge = BridgeServer(controller, host=settings.host, port=settings.port, token=settings.token, static_root=Path(__file__).resolve().parents[2])
+        try:
+            token = bridge.start(http_port=settings.http_port if settings.serve else None)
+        except RuntimeError as error:
+            print(f"Bridge failed to start: {error}", file=sys.stderr)
+            return 4
+        print(f"CamBoard bridge on ws://127.0.0.1:{settings.port}  (LAN ws://{local_ip()}:{settings.port})")
+        print(f"Pairing token: {token}")
+        if settings.serve:
+            print(f"Open the local web app on this computer: http://127.0.0.1:{settings.http_port}/")
+        print("Keep this terminal open while using the bridge. Press Ctrl+C to stop.")
+    if settings.bridge_only:
+        return wait_for_bridge()
+
+    try:
+        import cv2
+    except ImportError:
+        if settings.serve:
+            print("OpenCV is not installed; continuing with the control bridge only.", file=sys.stderr)
+            return wait_for_bridge()
+        print("OpenCV is required. Install with: pip install opencv-python", file=sys.stderr)
+        return 2
 
     capture = cv2.VideoCapture(settings.camera)
     capture.set(cv2.CAP_PROP_FRAME_WIDTH, settings.width)
     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, settings.height)
     capture.set(cv2.CAP_PROP_FPS, settings.fps)
     if not capture.isOpened():
+        if settings.serve or settings.bridge_only:
+            print(f"Could not open camera {settings.camera}; continuing with the control bridge only.", file=sys.stderr)
+            return wait_for_bridge()
         print(f"Could not open camera {settings.camera}", file=sys.stderr)
         return 3
 

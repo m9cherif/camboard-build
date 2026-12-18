@@ -12,18 +12,26 @@ Three implementations share the same model: **camera frame -> board detection ->
 
 ## Board detection without an API key
 
-Board detection runs locally first, and AI is optional:
+Everything works out of the box with no account, API key, or login:
 
-- **Local CV detector (always on):** brightness/edge scoring plus corner refinement, then a rectangularity/aspect `quadScore`.
-- **Ollama vision (keyless, local):** any vision model (`llava`, `moondream`, `qwen2.5vl`, `gemma3`) at `http://127.0.0.1:11434`. No API key; the model only seeds corners, which are then validated and re-ordered locally.
-- **Puter.js (keyless, browser only):** optional browser-side vision provider in `web/js/ai.js`.
+- **On-device board detector (default and automatic):** finds the board outline from the camera frame and refines corners locally. Press **Detect board** or let auto-detect run on the first frame.
+- **Manual calibration:** if automatic detection misses, press **Calibrate** and place the four corners with the magnifier.
+- **Optional local Ollama vision:** if you already run a local vision model (`llava`, `moondream`, `gemma3`) at `http://127.0.0.1:11434`, it can seed board corners through the Python API. It is not required for the browser app.
 
-There is no keyless hosted vision model in Pollinations (only text models), so remote AI vision is not used. Degenerate or low-area quads are rejected instead of being applied.
+## NVIDIA AI helper and vision
+
+The **AI helper** and AI-assisted board/fingertip detection use NVIDIA through the server-side `/web/api/nvidia.php` proxy. No key or login is needed in the browser, and the key is never shipped to clients.
+
+- Local on-device vision handles continuous tracking; NVIDIA AI helps detect board corners and reacquire the pointing fingertip about once per second.
+- If the server proxy is unavailable, the app falls back to local Ollama/Pollinations providers; free Pollinations requests may still cool down and retry automatically.
+- AI board detection and fingertip reacquisition send camera frames to NVIDIA via the proxy. The AI helper sends only the typed question.
+- Board detection itself never depends on an external AI provider.
 
 ## Features
 
-- Keyless AI board detection + manual four-corner calibration with draggable corners and magnifier.
-- Precise HSV marker tracking with presets, learn-colour, sub-pixel centroid refinement, One Euro smoothing, adaptive ROI gating, motion prediction, Kalman smoothing and confidence.
+- Automatic on-device board detection + manual four-corner calibration with draggable corners and magnifier.
+- NVIDIA-powered AI setup assistant and vision through a server-side proxy, with local/free fallbacks.
+- Precise tracking for a bare finger (automatic skin/fingertip fallback) or a colored marker with presets, learn-colour, sub-pixel centroid refinement, One Euro smoothing, adaptive ROI gating, motion prediction, Kalman smoothing and confidence.
 - Modes: Track, Draw, Erase, Click (dwell), Scroll.
 - Tools: pen, highlighter, line, rectangle, ellipse, arrow and laser pointer; multi-page ink with prev/next/new page, undo, redo, clear, save board as PNG.
 - Precision controls: latency compensation, grid snap, grid overlay; temporal quad consensus for stable automatic calibration.
@@ -35,7 +43,7 @@ There is no keyless hosted vision model in Pollinations (only text models), so r
 ## Browser app
 
 ```bash
-cd web && npm test          # 38 unit tests, no dependencies
+cd web && bun test          # 49 unit tests, no dependencies
 python3 -m http.server 8080 # then open http://localhost:8080/
 ```
 
@@ -48,7 +56,8 @@ cd python
 pip install -r requirements.txt
 python -m camboard --selftest           # synthetic pipeline check
 python -m camboard --camera 0 --mouse   # live tracking + pointer output
-python -m camboard --serve --mouse      # WebSocket bridge + web UI on :8080
+python -m camboard --serve              # WebSocket bridge + web UI on :8080
+python -m camboard --serve --bridge-only # control bridge without camera
 ```
 
 See `python/README.md` for flags and hotkeys. Use `--dry-run` to log control actions without executing them.
@@ -74,7 +83,7 @@ The Python agent exposes a token-authenticated WebSocket (`--serve`, `--token`).
 ## Tests
 
 ```bash
-cd web && npm test
+cd web && bun test
 cd python && python3 -m unittest discover -s tests -t .
 cd flutter && flutter test
 ```

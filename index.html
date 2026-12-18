@@ -7,7 +7,10 @@
   <meta name="description" content="CamBoard turns any projector or screen into an interactive board using AI board detection and precise marker tracking." />
   <link rel="manifest" href="/web/manifest.webmanifest" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/web/styles.css" />
+  <link rel="stylesheet" href="/web/styles.css?v=0.4.15" />
+  <link rel="preload" href="/web/models/hand_landmarker.task" as="fetch" />
+  <link rel="preload" href="/web/vendor/mediapipe/wasm/vision_wasm_internal.wasm" as="fetch" />
+  <link rel="modulepreload" href="/web/vendor/mediapipe/vision_bundle.mjs" />
   <title>CamBoard · AI Interactive Projector</title>
 </head>
 <body>
@@ -31,6 +34,13 @@
 
     <section class="workspace">
       <aside class="sidebar" aria-label="Capture and detection controls">
+        <section class="card">
+          <div class="card-head"><h3>Windows app</h3><span class="chip">incremental updates</span></div>
+          <p class="hint">Download CamBoard for Windows. On launch it checks for changed files only and applies the update after the app closes.</p>
+          <div class="btn-row">
+            <a class="button-like primary" href="/windows/CamBoard-Windows-x64.zip" download>Download for Windows</a>
+          </div>
+        </section>
         <section class="card">
           <div class="card-head"><h3>Camera</h3><span id="cameraState" class="chip">idle</span></div>
           <div class="preview-wrap">
@@ -58,16 +68,18 @@
             <button id="btnSwitchCamera">Switch</button>
             <button id="btnMirror" class="toggle">Mirror</button>
           </div>
-          <p class="privacy">Frames are processed on this device only. Nothing is uploaded unless you connect an AI provider yourself.</p>
+          <p class="privacy">On-device vision runs locally; AI board detection and fingertip reacquisition send camera frames through CamBoard's server-side NVIDIA proxy (no key in your browser). The AI helper only receives your typed question.</p>
         </section>
 
         <section class="card">
           <div class="card-head"><h3>Marker detection</h3><span id="trackState" class="chip">idle</span></div>
-          <label class="field"><span>Marker color preset</span>
+          <label class="field"><span>Tracker target</span>
             <select id="targetSelect"></select>
           </label>
+          <p class="hint">Tracks a bare finger automatically; choose a color marker if you use one.</p>
           <div class="btn-row">
             <button id="btnLearn" title="Sample the marker color from the preview">Learn color from camera</button>
+            <button id="btnResetTracking" class="ghost small">Reset tracking</button>
           </div>
           <label class="field"><span>Sensitivity <output id="thresholdValue">0.35</output></span>
             <input id="threshold" type="range" min="0.05" max="0.95" step="0.01" value="0.35" />
@@ -83,35 +95,35 @@
         </section>
 
         <section class="card">
-          <div class="card-head"><h3>Board detection (AI)</h3><span id="aiState" class="chip">off</span></div>
-          <p class="hint">Auto-detect the board outline with a keyless AI provider, then refine locally to sub-pixel corners.</p>
-          <label class="check"><input id="aiEnabled" type="checkbox" checked /> Use AI board detection</label>
-          <label class="field"><span>Keyless providers (priority order)</span>
-            <select id="aiProvider">
-              <option value="ollama,puter">Ollama → Puter.js</option>
-              <option value="puter,ollama">Puter.js → Ollama</option>
-              <option value="ollama">Ollama only (localhost, no key)</option>
-              <option value="puter">Puter.js only (no key)</option>
-            </select>
-          </label>
-          <label class="field"><span>Ollama base URL</span>
-            <input id="ollamaBase" type="url" placeholder="http://127.0.0.1:11434" />
-          </label>
-          <label class="field"><span>Ollama vision model</span>
-            <input id="ollamaModel" type="text" placeholder="llava / moondream / gemma3" />
-          </label>
+          <div class="card-head"><h3>Board detection</h3><span id="aiState" class="chip">ready</span></div>
+          <p class="hint">Finds the board outline automatically using on-device vision, refined by NVIDIA AI. No browser key, login, or setup needed.</p>
           <div class="btn-row">
             <button id="btnDetectBoard" class="primary">Detect board</button>
-            <button id="btnTestAi">Test providers</button>
           </div>
-          <p id="aiStatus" class="hint">Providers unchecked.</p>
           <label class="check"><input id="autoDetect" type="checkbox" checked /> Auto-detect on first frame</label>
-          <button id="btnLoadPuter" class="ghost small">Load keyless Puter.js vision</button>
+          <p class="hint">If automatic detection misses, use Calibrate to place the four corners manually.</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h3>AI helper</h3><span id="assistantState" class="chip">idle</span></div>
+          <p class="hint">NVIDIA-powered setup assistant — no key or login needed in your browser. Falls back to local/free providers if needed.</p>
+          <div class="btn-row">
+            <button class="ghost small" data-assistant-prompt="How do I get a sharp board outline?">Sharp outline</button>
+            <button class="ghost small" data-assistant-prompt="How do I calibrate CamBoard?">Calibrate</button>
+            <button class="ghost small" data-assistant-prompt="How do I make drawing smoother?">Smooth drawing</button>
+          </div>
+          <label class="field"><span>Question</span>
+            <textarea id="assistantPrompt" rows="2" placeholder="How do I get a sharp board outline?"></textarea>
+          </label>
+          <div class="btn-row">
+            <button id="btnAskAssistant" class="primary">Ask AI helper</button>
+          </div>
+          <p id="assistantAnswer" class="hint answer">Ask anything about setting up or using CamBoard.</p>
         </section>
 
         <section class="card">
           <div class="card-head"><h3>Device control bridge</h3><span id="controlState" class="chip">offline</span></div>
-          <p class="hint">Run <code>python -m camboard --serve</code> on the host to get full pointer, keyboard, media and app control.</p>
+          <p class="hint">Run <code>python -m camboard --serve</code> on the computer you want to control, then open <code>http://127.0.0.1:8080/</code> on that same computer. Copy the pairing token printed in its console.</p>
           <label class="field"><span>Bridge WebSocket URL</span>
             <input id="controlUrl" type="text" placeholder="ws://127.0.0.1:8765" />
           </label>
@@ -122,6 +134,7 @@
             <button id="btnControlConnect" class="primary">Connect</button>
             <button id="btnControlDisconnect">Disconnect</button>
           </div>
+          <label class="check"><input id="livePointer" type="checkbox" checked /> Move system mouse with finger in real time</label>
           <div class="btn-grid">
             <button data-control="screenshot">Screenshot</button>
             <button data-control="lock">Lock screen</button>
@@ -186,16 +199,7 @@
           <label class="check"><input id="showUnderlay" type="checkbox" /> Camera underlay</label>
           <label class="check"><input id="showQuad" type="checkbox" checked /> Show board outline</label>
           <label class="check"><input id="showCandidates" type="checkbox" /> Show AI candidates</label>
-          <label class="check"><input id="showGrid" type="checkbox" /> Grid</label>
           <label class="check"><input id="snapGrid" type="checkbox" /> Snap</label>
-          <label class="tool"><span>Grid size</span>
-            <select id="gridSize">
-              <option value="0.1">0.10</option>
-              <option value="0.05" selected>0.05</option>
-              <option value="0.025">0.025</option>
-              <option value="0.02">0.02</option>
-            </select>
-          </label>
           <span class="spacer"></span>
           <label class="tool"><span>Record</span>
             <select id="recordTarget"><option value="board">Board</option><option value="camera">Camera</option></select>
@@ -238,7 +242,7 @@
       </section>
     </section>
 
-    <section class="statusbar" aria-live="polite">
+    <section id="statusbar" class="statusbar" aria-live="polite">
       <span id="hudMode">Mode: track</span>
       <span id="hudAi">AI: idle</span>
       <span id="hudTracker">Tracker: —</span>
@@ -274,12 +278,11 @@
           </ul>
         </div>
         <div>
-          <h4>Keyless AI providers</h4>
-          <p>CamBoard never requires an API key. Pick any of these:</p>
+          <h4>Built-in detection and AI helper</h4>
           <ul>
-            <li><b>Ollama</b> — a local vision model such as <code>llava</code>, <code>moondream</code> or <code>gemma3</code> on <code>127.0.0.1:11434</code>.</li>
-            <li><b>Puter.js</b> — free in-browser vision models via the Puter.js user-pays SDK.</li>
-            <li><b>Built-in vision</b> — the local adaptive engine always runs and refines AI corners to sub-pixel precision.</li>
+            <li><b>Board detection</b> — runs automatically with local vision plus NVIDIA AI through a server-side proxy. No API key, account, or extra setup is needed in your browser. Use <b>Calibrate</b> if you want to fine-tune the corners manually.</li>
+            <li><b>AI helper</b> — NVIDIA-powered setup and usage assistant, with local/free fallback providers. It retries automatically when a free fallback service is cooling down.</li>
+            <li><b>Privacy</b> — AI board detection and fingertip reacquisition send camera frames to NVIDIA via CamBoard's server-side proxy; no API key is exposed to the browser. The AI helper receives your typed question.</li>
           </ul>
           <h4>Full device control</h4>
           <p>Connect the Python bridge to move the pointer, click, type, control media, volume, brightness, take screenshots and launch apps — all driven by your pen.</p>
@@ -313,6 +316,6 @@
     </div>
   </div>
 
-  <script type="module" src="/web/js/main.js"></script>
+  <script type="module" src="/web/js/main.js?v=0.4.15"></script>
 </body>
 </html>

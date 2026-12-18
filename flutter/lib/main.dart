@@ -13,6 +13,7 @@ import 'precision.dart';
 import 'control.dart';
 import 'homography.dart';
 import 'settings.dart';
+import 'updater.dart';
 import 'tracker.dart';
 
 void main() => runApp(const CamBoardApp());
@@ -77,6 +78,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   DateTime _dwellSince = DateTime.now();
   DateTime _lastClick = DateTime.fromMillisecondsSinceEpoch(0);
   String _aiState = 'idle';
+  String? _updateMessage;
+  UpdateResult? _pendingUpdate;
+  bool _checkingUpdate = false;
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -92,6 +96,59 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _bridge.statusStream.listen((status) {
       if (mounted) setState(() => _status = _bridge.connected ? 'Bridge: ${_bridge.deviceLabel}' : 'Camera ${_stream == null ? 'idle' : 'live'}');
     });
+    Future<void>.delayed(const Duration(milliseconds: 700), _checkForUpdates);
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    _checkingUpdate = true;
+    try {
+      final result = await UpdateManager.checkAndDownload(
+        onStatus: (message) {
+          if (mounted) setState(() => _updateMessage = message);
+        },
+      );
+      if (!mounted) return;
+      if (result != null) {
+        setState(() {
+          _pendingUpdate = result;
+          final kb = (result.totalBytes / 1024).round();
+          _updateMessage = 'Update ready: ${result.changedFiles} changed file(s), $kb KB. Restart to finish.';
+        });
+      } else if (_pendingUpdate == null) {
+        setState(() => _updateMessage = null);
+      }
+    } catch (_) {
+      if (mounted && _pendingUpdate == null) setState(() => _updateMessage = null);
+    } finally {
+      _checkingUpdate = false;
+    }
+  }
+
+  Future<void> _restartForUpdate() async {
+    try {
+      await UpdateManager.restartAndApply();
+    } catch (error) {
+      if (mounted) _snack('Update restart failed: $error');
+    }
+  }
+
+  Widget _updateBanner() {
+    return Material(
+      color: const Color(0xFFEAF0FF),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: <Widget>[
+            const Icon(Icons.system_update_alt, color: Color(0xFF2457D6)),
+            const SizedBox(width: 10),
+            Expanded(child: Text(_updateMessage ?? '')),
+            if (_pendingUpdate != null)
+              FilledButton(onPressed: _restartForUpdate, child: const Text('Restart & update')),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _loadState() async {
@@ -541,9 +598,13 @@ class _CamBoardPageState extends State<CamBoardPage> {
           IconButton(icon: const Icon(Icons.settings), tooltip: 'Settings', onPressed: _openSettings),
         ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
+      body: Column(
+        children: <Widget>[
+          if (_updateMessage != null) _updateBanner(),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
           children: <Widget>[
             _cameraPanel(),
             const SizedBox(width: 16),
@@ -672,6 +733,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
             ),
           ],
         ),
+      ),
+    ),
+        ],
       ),
     );
   }

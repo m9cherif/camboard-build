@@ -43,6 +43,8 @@ class BridgeServer:
     _loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
     _server: Any = field(default=None, init=False, repr=False)
     _http: ThreadingHTTPServer | None = field(default=None, init=False, repr=False)
+    _ready: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
+    _error: str = field(default="", init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self.token:
@@ -90,8 +92,14 @@ class BridgeServer:
             pass
 
     async def _serve(self) -> None:
-        async with ws_serve(self._handler, self.host, self.port, ping_interval=20, ping_timeout=20):
-            await asyncio.Future()
+        try:
+            self._server = await ws_serve(self._handler, self.host, self.port, ping_interval=20, ping_timeout=20)
+        except Exception as error:  # noqa: BLE001 - report bind/startup failures
+            self._error = str(error)
+            self._ready.set()
+            return
+        self._ready.set()
+        await self._server.wait_closed()
 
     def start(self, http_port: int | None = None) -> str:
         self._loop = asyncio.new_event_loop()
@@ -101,11 +109,20 @@ class BridgeServer:
             try:
                 self._loop.run_until_complete(self._serve())
             except (OSError, RuntimeError):
-                pass
+                self._error = self._error or "WebSocket server stopped unexpectedly"
+                self._ready.set()
 
         threading.Thread(target=runner, name="camboard-ws", daemon=True).start()
+        self._ready.wait(3.0)
+        if self._error:
+            raise RuntimeError(self._error)
+        if self._server is None:
+            raise RuntimeError("WebSocket server did not start")
         if http_port and self.static_root:
-            self._http = start_static_server(self.static_root, http_port, self.host)
+            try:
+                self._http = start_static_server(self.static_root, http_port, self.host)
+            except OSError as error:
+                raise RuntimeError(f"static server on port {http_port}: {error}") from error
         return self.token
 
     def stop(self) -> None:

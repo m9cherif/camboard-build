@@ -1,6 +1,7 @@
 import unittest
+from unittest import mock
 
-from camboard.ai import parse_quad_json
+from camboard.ai import AIProvider, parse_quad_json
 
 
 class ParseQuadTests(unittest.TestCase):
@@ -26,5 +27,45 @@ class ParseQuadTests(unittest.TestCase):
         self.assertIsNone(parse_quad_json("nothing here", 100, 100))
 
 
+class PollinationsAssistantTests(unittest.TestCase):
+    def test_uses_keyless_classic_route_and_default_model(self):
+        provider = AIProvider(ai_order=["pollinations"])
+        with mock.patch("camboard.ai._post_json", return_value={"choices": [{"message": {"content": "Answer"}}]}) as post:
+            result = provider.ask("Help me")
+        self.assertEqual(result, {"text": "Answer", "provider": "pollinations"})
+        url = post.call_args.args[0]
+        payload = post.call_args.args[1]
+        self.assertEqual(url, "https://text.pollinations.ai/openai")
+        self.assertEqual(payload["model"], "openai")
+        self.assertEqual(payload["messages"][-1]["content"], "Help me")
+        self.assertNotIn("headers", post.call_args.kwargs)
+
+    def test_current_gen_base_route_remains_keyless(self):
+        provider = AIProvider(pollinations_base="https://gen.pollinations.ai/", ai_order=["pollinations"])
+        with mock.patch("camboard.ai._post_json", return_value={"choices": [{"message": {"content": "Answer"}}]}) as post:
+            result = provider.ask("Help me")
+        self.assertEqual(result["provider"], "pollinations")
+        self.assertEqual(post.call_args.args[0], "https://gen.pollinations.ai/v1/chat/completions")
+
+    def test_reports_missing_text_provider(self):
+        provider = AIProvider(ai_order=["puter"])
+        result = provider.ask("Help")
+        self.assertEqual(result["provider"], "none")
+        self.assertIn("No AI helper available", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class NvidiaAssistantTests(unittest.TestCase):
+    def test_nvidia_routes_through_server_proxy_without_auth(self):
+        provider = AIProvider(ai_order=["nvidia"])
+        with mock.patch("camboard.ai._post_json", return_value={"choices": [{"message": {"content": "NVIDIA answer"}}]}) as post:
+            result = provider.ask("Help me")
+        self.assertEqual(result, {"text": "NVIDIA answer", "provider": "nvidia"})
+        self.assertEqual(post.call_args.args[0], "https://camboard.chrif.net/web/api/nvidia.php")
+        payload = post.call_args.args[1]
+        self.assertEqual(payload["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        self.assertEqual(payload["messages"][-1]["content"], "Help me")
+        self.assertNotIn("headers", post.call_args.kwargs)

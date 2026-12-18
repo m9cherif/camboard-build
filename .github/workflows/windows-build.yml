@@ -1,0 +1,72 @@
+name: Build Windows App
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build Flutter Windows app
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: flutter
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Generate incremental update manifest
+        run: python ../scripts/make_update_manifest.py --release-dir build/windows/x64/runner/Release --output-dir ../dist/windows --version "${{ github.sha }}"
+
+      - name: Package build and update bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ../dist/windows | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ../dist/windows/CamBoard-Windows-x64.zip -Force
+          Compress-Archive -Path ../dist/windows/files, ../dist/windows/manifest.json, ../dist/windows/CamBoard-Windows-x64.zip -DestinationPath ../dist/windows-bundle.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: camboard-windows-x64
+          path: |
+            dist/windows/CamBoard-Windows-x64.zip
+            dist/windows/manifest.json
+            dist/windows-bundle.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish to website
+        shell: pwsh
+        env:
+          DEPLOY_TOKEN: ${{ secrets.WINDOWS_DEPLOY_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:DEPLOY_TOKEN)) { throw 'WINDOWS_DEPLOY_TOKEN secret is missing' }
+          $response = curl.exe -fSsS -X POST -H "X-Deploy-Token: $env:DEPLOY_TOKEN" -F "bundle=@../dist/windows-bundle.zip" https://opencode1.chrif.net/web/api/deploy-windows.php
+          if ($LASTEXITCODE -ne 0) { throw "Deploy request failed ($LASTEXITCODE)" }
+          Write-Host $response
+          $json = $response | ConvertFrom-Json
+          if (-not $json.ok) { throw "Deploy failed: $response" }

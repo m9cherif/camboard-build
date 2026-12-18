@@ -1,22 +1,24 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js';
-import { Calibration } from './calibration.js';
-import { BoardDetector } from './detector.js';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget } from './tracker.js';
-import { AIProviderManager } from './ai.js';
-import { DeviceController, BrowserDevice } from './control.js';
-import { GestureEngine } from './gestures.js';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js';
-import { clamp, dist } from './geometry.js';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate } from './precision.js';
+} from './ui.js?v=0.4.15';
+import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.15';
+import { Calibration } from './calibration.js?v=0.4.15';
+import { BoardDetector } from './detector.js?v=0.4.15';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.15';
+import { AIProviderManager } from './ai.js?v=0.4.15';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.15';
+import { GestureEngine } from './gestures.js?v=0.4.15';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.15';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.15';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.15';
+import { HandTracker } from './hand_tracker.js?v=0.4.15';
+import { detectGesture } from './gesture_detector.js?v=0.4.15';
 
 const state = {
   settings: loadSettings(),
   detector: new BoardDetector(),
-  tracker: new MarkerTracker({ minBlob: loadSettings().minBlob }),
+  tracker: new MarkerTracker({ minBlob: loadSettings().minBlob, sensitivity: loadSettings().threshold }),
   ai: null,
   calibration: Calibration.load(),
   control: new DeviceController(),
@@ -40,6 +42,10 @@ const state = {
   laser: [],
   lastBoardPoint: null,
   lastRawPoint: null,
+  lastAcceptedRaw: null,
+  lastAcceptedAt: 0,
+  stableFrames: 0,
+  boardSize: { width: 1, height: 1 },
   lostFrames: 0,
   fps: 0,
   fpsSamples: [],
@@ -47,6 +53,29 @@ const state = {
   lastProcessAt: 0,
   processing: false,
   pointerLocked: false,
+  aiFinger: null,
+  aiFingerBusy: false,
+  aiFingerTimer: null,
+  aiCanvas: null,
+  lastLocalSkin: null,
+  backgroundWorker: null,
+  backgroundWorkerUrl: null,
+  backgroundTimer: null,
+  backgroundAudio: null,
+  lastPointerSentAt: 0,
+  handTracker: null,
+  handLoading: false,
+  handError: null,
+  handFilterX: new OneEuroFilter({ minCutoff: 1.4, beta: 0.08, dCutoff: 1.0 }),
+  handFilterY: new OneEuroFilter({ minCutoff: 1.4, beta: 0.08, dCutoff: 1.0 }),
+  handCanvas: null,
+  lastHandGesture: null,
+  virtualPinchStarted: null,
+  virtualDragging: false,
+  virtualLastClick: -10,
+  virtualLastRight: -10,
+  virtualLastScroll: -10,
+  virtualWasRightPinch: false,
 };
 
 state.ai = new AIProviderManager(state.settings);
@@ -68,6 +97,20 @@ const ctx = {
   boardSize: { width: 1, height: 1 },
 };
 
+let lastRuntimeErrorAt = 0;
+
+function reportRuntimeError(error, label = 'Runtime error') {
+  const message = error?.message || String(error);
+  setText('trackState', `error: ${message.slice(0, 36)}`);
+  setText('statusText', `Error: ${message.slice(0, 44)}`);
+  if (typeof console !== 'undefined') console.error(label, error);
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now - lastRuntimeErrorAt > 1500) {
+    lastRuntimeErrorAt = now;
+    toast(`${label}: ${message}`, 'error', 6000);
+  }
+}
+
 function settings() {
   return state.settings;
 }
@@ -77,12 +120,24 @@ function persistSettings() {
 }
 
 function applyTargetPreset(name) {
-  if (name === 'custom' && state.customTarget) state.tracker.target = state.customTarget;
-  else {
-    const preset = DEFAULT_TARGETS.find((t) => t.name === name);
-    if (preset) state.tracker.target = preset;
+  if (name === 'custom' && state.customTarget) {
+    state.tracker.target = state.customTarget;
+  } else {
+    const preset = DEFAULT_TARGETS.find((t) => t.name === name)
+      || DEFAULT_TARGETS.find((t) => t.name === 'finger')
+      || DEFAULT_TARGETS[0];
+    state.tracker.target = preset;
   }
-  setText('targetSelect', '');
+  state.tracker.reset();
+  state.lastRawPoint = null;
+  state.lastAcceptedRaw = null;
+  state.lastAcceptedAt = 0;
+  state.stableFrames = 0;
+  state.lastLocalSkin = null;
+  state.lostFrames = 0;
+  resetHandTracking();
+  resetVirtualGestures(true);
+  if (state.running && state.tracker.target?.kind === 'skin') ensureHandTracker();
 }
 
 function populateTargets() {
@@ -91,7 +146,7 @@ function populateTargets() {
   for (const target of DEFAULT_TARGETS) {
     const option = document.createElement('option');
     option.value = target.name;
-    option.textContent = target.name[0].toUpperCase() + target.name.slice(1);
+    option.textContent = target.label || (target.name[0].toUpperCase() + target.name.slice(1));
     select.appendChild(option);
   }
   if (state.customTarget) {
@@ -100,8 +155,12 @@ function populateTargets() {
     option.textContent = 'Custom (learned)';
     select.appendChild(option);
   }
-  select.value = state.settings.target || 'red';
-  applyTargetPreset(select.value);
+  const valid = DEFAULT_TARGETS.some((t) => t.name === state.settings.target)
+    || (state.settings.target === 'custom' && state.customTarget);
+  const selected = valid ? state.settings.target : 'finger';
+  state.settings.target = selected;
+  select.value = selected;
+  applyTargetPreset(selected);
 }
 
 async function enumerateDevices() {
@@ -144,9 +203,18 @@ async function startCamera(deviceId) {
         facingMode: 'environment',
       },
     });
-    $('video').srcObject = state.stream;
-    await $('video').play().catch(() => {});
+    const video = $('video');
+    video.srcObject = state.stream;
+    const syncPreview = () => resizeCanvases();
+    video.addEventListener('loadedmetadata', syncPreview, { once: true });
+    await video.play().catch(() => {});
+    if (video.videoWidth) syncPreview();
     state.running = true;
+    state.lastProcessAt = 0;
+    resetHandTracking();
+    if (!state.handTracker) state.handError = null;
+    if (state.tracker.target?.kind === 'skin') ensureHandTracker();
+    if (document.hidden) startBackgroundLoop();
     $('statusPill').classList.add('live');
     setText('statusText', 'Camera connected');
     setText('cameraState', 'live');
@@ -156,9 +224,11 @@ async function startCamera(deviceId) {
       state.settings.deviceId = deviceId;
       persistSettings();
     }
-    if (settings().autoDetect && !state.calibration.homography) {
+    const manualCalibration = state.calibration.homography && state.calibration.source === 'manual';
+    if (settings().autoDetect && !manualCalibration) {
       setTimeout(() => detectBoard({ silent: true }), 700);
     }
+    syncAiTrackerLoop();
     toast('Camera started', 'success');
   } catch (error) {
     setText('statusText', 'Camera permission needed');
@@ -167,10 +237,86 @@ async function startCamera(deviceId) {
   }
 }
 
+function ensureBackgroundAudio() {
+  try {
+    if (state.backgroundAudio) {
+      if (state.backgroundAudio.context.state === 'suspended') state.backgroundAudio.context.resume().catch(() => {});
+      return;
+    }
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    const context = new AudioCtor();
+    const gain = context.createGain();
+    gain.gain.value = 0.00001;
+    const oscillator = context.createOscillator();
+    oscillator.frequency.value = 30;
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start();
+    context.resume().catch(() => {});
+    state.backgroundAudio = { context, oscillator, gain };
+  } catch { /* audio keepalive is best-effort */ }
+}
+
+function stopBackgroundLoop() {
+  if (state.backgroundWorker) {
+    state.backgroundWorker.terminate();
+    state.backgroundWorker = null;
+  }
+  if (state.backgroundWorkerUrl) {
+    URL.revokeObjectURL(state.backgroundWorkerUrl);
+    state.backgroundWorkerUrl = null;
+  }
+  if (state.backgroundTimer) {
+    clearInterval(state.backgroundTimer);
+    state.backgroundTimer = null;
+  }
+}
+
+function backgroundTick() {
+  if (!state.running || state.paused || !document.hidden) return;
+  try {
+    processFrame(performance.now());
+  } catch (error) {
+    reportRuntimeError(error, 'Background frame error');
+  }
+}
+
+function startBackgroundLoop() {
+  if (!state.running || !document.hidden) return;
+  if (state.backgroundWorker || state.backgroundTimer) return;
+  ensureBackgroundAudio();
+  const interval = Math.max(16, Math.round(1000 / Math.max(settings().fps, 10)));
+  try {
+    const source = `let timer=null;onmessage=(event)=>{if(timer)clearInterval(timer);const ms=Math.max(16,Number(event.data&&event.data.interval)||33);timer=setInterval(()=>postMessage(1),ms);};`;
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    state.backgroundWorkerUrl = url;
+    worker.onmessage = backgroundTick;
+    worker.postMessage({ interval });
+    state.backgroundWorker = worker;
+    state.backgroundTimer = setInterval(backgroundTick, 1000);
+  } catch {
+    state.backgroundTimer = setInterval(backgroundTick, interval);
+  }
+  $('video')?.play().catch(() => {});
+}
+
 function stopCamera() {
+  stopBackgroundLoop();
+  resetVirtualGestures(true);
+  resetHandTracking();
   state.stream?.getTracks().forEach((track) => track.stop());
   state.stream = null;
   state.running = false;
+  if (state.aiFingerTimer) clearTimeout(state.aiFingerTimer);
+  state.aiFingerTimer = null;
+  state.aiFinger = null;
+  state.lastLocalSkin = null;
+  state.lastAcceptedRaw = null;
+  state.lastAcceptedAt = 0;
+  state.stableFrames = 0;
+  state.tracker.seedFrames = 0;
+  state.tracker.seedPoint = null;
   $('video').srcObject = null;
   $('statusPill').classList.remove('live');
   setText('statusText', 'Camera idle');
@@ -208,13 +354,122 @@ function captureFrame(maxWidth = 960, quality = 0.82) {
   c.drawImage(video, 0, 0, canvas.width, canvas.height);
   c.restore();
   ensureProcSize();
+  const proc = $('proc');
+  const pctx = getProcContext();
+  if (!proc || !pctx) return null;
+  pctx.drawImage(canvas, 0, 0, proc.width, proc.height);
+  const image = getProcImageData();
+  if (!image) return null;
   return {
     canvas,
     dataUrl: canvas.toDataURL('image/jpeg', quality),
-    image: getProcImageData(),
+    image,
     width: canvas.width,
     height: canvas.height,
   };
+}
+
+function captureAISnapshot(maxWidth = 640, quality = 0.62) {
+  const video = $('video');
+  if (!video.videoWidth) return null;
+  if (!state.aiCanvas) state.aiCanvas = document.createElement('canvas');
+  const canvas = state.aiCanvas;
+  const scale = Math.min(1, maxWidth / video.videoWidth);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  const c = canvas.getContext('2d', { willReadFrequently: true });
+  c.save();
+  if (settings().mirror) {
+    c.translate(canvas.width, 0);
+    c.scale(-1, 1);
+  }
+  c.drawImage(video, 0, 0, canvas.width, canvas.height);
+  c.restore();
+  return {
+    canvas,
+    width: canvas.width,
+    height: canvas.height,
+    dataUrl: canvas.toDataURL('image/jpeg', quality),
+    image: c.getImageData(0, 0, canvas.width, canvas.height),
+  };
+}
+
+function hasSkinNear(image, nx, ny, radiusFrac = 0.04) {
+  const cx = nx * image.width;
+  const cy = ny * image.height;
+  const r = Math.max(5, Math.max(image.width, image.height) * radiusFrac);
+  const step = Math.max(1, Math.round(r / 10));
+  let hits = 0;
+  for (let dy = -r; dy <= r; dy += step) {
+    for (let dx = -r; dx <= r; dx += step) {
+      if (dx * dx + dy * dy > r * r) continue;
+      const x = Math.round(cx + dx);
+      const y = Math.round(cy + dy);
+      if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
+      const i = (y * image.width + x) * 4;
+      if (skinRgbWeight(image.data[i], image.data[i + 1], image.data[i + 2]) > 0 && ++hits >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function syncAiTrackerLoop(delay = 650) {
+  if (state.aiFingerTimer) clearTimeout(state.aiFingerTimer);
+  state.aiFingerTimer = null;
+  if (!state.running || !settings().aiEnabled) return;
+  if (!Array.isArray(settings().aiOrder) || !settings().aiOrder.includes('nvidia')) return;
+  state.aiFingerTimer = setTimeout(() => { aiFingerTick(); }, delay);
+}
+
+async function aiFingerTick() {
+  state.aiFingerTimer = null;
+  if (!state.running) return;
+  if (state.tracker.target?.kind === 'skin') {
+    syncAiTrackerLoop(5000);
+    return;
+  }
+  if (state.paused || state.calibrating || !settings().aiEnabled || !settings().aiOrder?.includes('nvidia')) {
+    syncAiTrackerLoop(1100);
+    return;
+  }
+  if (state.aiFingerBusy) {
+    syncAiTrackerLoop(450);
+    return;
+  }
+  state.aiFingerBusy = true;
+  try {
+    if (!(await state.ai.nvidiaAvailable())) {
+      syncAiTrackerLoop(4000);
+      return;
+    }
+    if (!state.running || state.paused || state.calibrating) return;
+    const snap = captureAISnapshot(640, 0.62);
+    if (!snap) return;
+    const board = state.detectedQuad?.corners || state.calibration?.corners || null;
+    const result = await state.ai.locateFinger({
+      dataUrl: snap.dataUrl,
+      width: snap.width,
+      height: snap.height,
+      board,
+    });
+    if (!state.running || state.paused || state.calibrating) return;
+    if (!result?.point || result.confidence < 0.4) return;
+    const [nx, ny] = result.point;
+    if (!hasSkinNear(snap.image, nx, ny, 0.045)) return;
+    const localSkinAge = performance.now() - (state.lastLocalSkin?.at || 0);
+    if (!state.lastLocalSkin || localSkinAge > 1200) return;
+    if (state.lastLocalSkin.confidence >= 0.25) {
+      const drift = Math.hypot(nx - state.lastLocalSkin.raw[0], ny - state.lastLocalSkin.raw[1]);
+      if (drift > 0.22 || drift <= 0.12) return;
+    }
+    state.tracker.seed(nx, ny, 12);
+    state.aiFinger = { x: nx, y: ny, confidence: result.confidence, at: performance.now() };
+  } catch {
+    /* local tracker keeps running */
+  } finally {
+    state.aiFingerBusy = false;
+    if (state.running) syncAiTrackerLoop(900);
+  }
 }
 
 function ensureProcSize() {
@@ -230,8 +485,20 @@ function ensureProcSize() {
   }
 }
 
+function getProcContext() {
+  if (!ctx.proc) {
+    const proc = $('proc');
+    if (!proc) return null;
+    ctx.proc = proc.getContext('2d', { willReadFrequently: true });
+  }
+  return ctx.proc;
+}
+
 function getProcImageData() {
-  return ctx.proc.getImageData(0, 0, $('proc').width, $('proc').height);
+  const proc = $('proc');
+  const c = getProcContext();
+  if (!proc || !c) return null;
+  return c.getImageData(0, 0, proc.width, proc.height);
 }
 
 function resizeCanvases() {
@@ -246,12 +513,15 @@ function resizeCanvases() {
   ctx.overlay = $('overlayCanvas').getContext('2d');
   ctx.magnifier = $('magnifierCanvas').getContext('2d');
   const preview = $('overlayCamera');
+  const previewVideo = $('video');
+  if (previewVideo?.videoWidth && previewVideo?.videoHeight) {
+    preview.parentElement.style.aspectRatio = `${previewVideo.videoWidth} / ${previewVideo.videoHeight}`;
+  }
   const wrap = preview.parentElement.getBoundingClientRect();
   fitCanvas(preview, wrap.width, wrap.height);
   ctx.overlayCamera = preview.getContext('2d');
   const proc = $('proc');
-  proc.getContext('2d', { willReadFrequently: true });
-  ctx.proc = proc.getContext('2d', { willReadFrequently: true });
+  ctx.proc = proc ? proc.getContext('2d', { willReadFrequently: true }) : null;
   redrawInk();
 }
 
@@ -342,6 +612,138 @@ function moveCrosshair(point) {
   }
 }
 
+async function ensureHandTracker() {
+  if (state.handTracker || state.handLoading) return state.handTracker;
+  state.handLoading = true;
+  try {
+    const tracker = new HandTracker();
+    await tracker.init();
+    state.handTracker = tracker;
+    state.handError = null;
+  } catch (error) {
+    state.handError = error?.message || String(error);
+    toast(`Hand model failed: ${state.handError}`, 'error', 6000);
+  } finally {
+    state.handLoading = false;
+  }
+  return state.handTracker;
+}
+
+function resetHandTracking() {
+  state.handFilterX.reset();
+  state.handFilterY.reset();
+  state.lastHandGesture = null;
+}
+
+function resetVirtualGestures(release = false) {
+  if (release && state.virtualDragging && state.control.connected) {
+    state.control.dispatch('pointer.up', { button: 'left' }, true).catch(() => {});
+  }
+  state.virtualDragging = false;
+  state.virtualPinchStarted = null;
+  state.virtualWasRightPinch = false;
+}
+
+function drawHandFrame() {
+  const video = $('video');
+  if (!video?.videoWidth) return null;
+  if (!state.handCanvas) state.handCanvas = document.createElement('canvas');
+  const canvas = state.handCanvas;
+  const scale = Math.min(1, 640 / video.videoWidth);
+  const width = Math.max(64, Math.round(video.videoWidth * scale));
+  const height = Math.max(48, Math.round(video.videoHeight * scale));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const c = canvas.getContext('2d', { willReadFrequently: false });
+  c.save();
+  if (settings().mirror) {
+    c.translate(canvas.width, 0);
+    c.scale(-1, 1);
+  }
+  c.drawImage(video, 0, 0, canvas.width, canvas.height);
+  c.restore();
+  return canvas;
+}
+
+function createHandDetection(hand, proc, now) {
+  const tip = hand.points[8];
+  const rawX = tip.nx * proc.width;
+  const rawY = tip.ny * proc.height;
+  const seconds = now / 1000;
+  const x = state.handFilterX.filter(tip.nx, seconds) * proc.width;
+  const y = state.handFilterY.filter(tip.ny, seconds) * proc.height;
+  const confidence = clamp(Number(hand.confidence) || 0.95, 0.5, 1);
+  const span = Math.hypot(tip.x - hand.points[0].x, tip.y - hand.points[0].y);
+  return {
+    raw: [rawX, rawY],
+    x,
+    y,
+    smoothed: [x, y],
+    velocity: [state.handFilterX.velocity * proc.width, state.handFilterY.velocity * proc.height],
+    confidence,
+    target: 'finger',
+    kind: 'skin',
+    source: 'mediapipe',
+    hand,
+    blob: {
+      x, y, size: Math.round(span), bbox: [rawX, rawY, 0, 0],
+      fill: 1, aspect: 1, circularity: 1, motion: 0, matchQuality: 1, score: confidence,
+    },
+    alternatives: [],
+    dt: 1 / 30,
+  };
+}
+
+function handleHandGestures(hand, point, now) {
+  const connected = state.control.connected;
+  const active = hand && connected && settings().livePointer && settings().mode === 'track' && !state.calibrating;
+  if (!active) {
+    resetVirtualGestures(connected);
+    return;
+  }
+  const scale = hand.width / 640;
+  const gesture = detectGesture(hand.landmarks, {
+    leftThreshold: 25 * scale,
+    rightThreshold: 35 * scale,
+    width: hand.width,
+    height: hand.height,
+  });
+  state.lastHandGesture = gesture;
+  const seconds = now / 1000;
+  if (gesture.leftPinch) {
+    if (state.virtualPinchStarted === null) state.virtualPinchStarted = seconds;
+    else if (!state.virtualDragging && seconds - state.virtualPinchStarted >= 0.6) {
+      state.virtualDragging = true;
+      state.control.dispatch('pointer.down', { button: 'left' }, true).catch(() => {});
+    }
+  } else if (state.virtualPinchStarted !== null) {
+    if (state.virtualDragging) {
+      state.virtualDragging = false;
+      state.control.dispatch('pointer.up', { button: 'left' }, true).catch(() => {});
+    } else if (seconds - state.virtualLastClick >= 0.3) {
+      state.virtualLastClick = seconds;
+      state.control.click('left').catch(() => {});
+    }
+    state.virtualPinchStarted = null;
+  } else {
+    state.virtualPinchStarted = null;
+  }
+  if (gesture.rightPinch && !state.virtualWasRightPinch && seconds - state.virtualLastRight >= 0.3) {
+    state.virtualLastRight = seconds;
+    state.control.dispatch('pointer.click', { button: 'right' }, true).catch(() => {});
+  }
+  state.virtualWasRightPinch = gesture.rightPinch;
+  if (gesture.openPalm && seconds - state.virtualLastScroll >= 0.3) {
+    state.virtualLastScroll = seconds;
+    state.control.scroll(100).catch(() => {});
+  } else if (gesture.closedFist && seconds - state.virtualLastScroll >= 0.3) {
+    state.virtualLastScroll = seconds;
+    state.control.scroll(-100).catch(() => {});
+  }
+}
+
 function processFrame(now) {
   if (!state.running || state.paused) return;
   if (now - state.lastProcessAt < 1000 / Math.max(settings().fps, 10)) return;
@@ -350,13 +752,59 @@ function processFrame(now) {
   ensureProcSize();
   const proc = $('proc');
   if (!drawFrameTo(proc, settings().mirror)) return;
-  const image = ctx.proc.getImageData(0, 0, proc.width, proc.height);
-  const roi = state.tracker.gate.roi(proc.width, proc.height);
-  const detection = state.tracker.detect(image, state.tracker.target, roi);
-  setText('trackState', detection ? `tracking ${(detection.confidence * 100) | 0}%` : 'searching');
-  $('confidenceFill').style.width = `${(state.tracker.confidence * 100).toFixed(0)}%`;
+  const handFrame = drawHandFrame();
+  const useMediaPipe = state.tracker.target?.kind === 'skin';
+  let detection = null;
+  let hand = null;
+  if (useMediaPipe) {
+    if (!state.handTracker) {
+      if (!state.handError && !state.handLoading) ensureHandTracker();
+      setText('trackState', state.handError ? `hand model error: ${state.handError.slice(0, 30)}` : 'loading hand model…');
+      resetVirtualGestures(true);
+      moveCrosshair(null);
+      updateHud();
+      drawOverlayCamera(null);
+      return;
+    }
+    try {
+      hand = handFrame ? state.handTracker.detect(handFrame, now, false) : null;
+    } catch (error) {
+      reportRuntimeError(error, 'MediaPipe hand error');
+      hand = null;
+    }
+    if (hand) detection = createHandDetection(hand, proc, now);
+  } else {
+    const procCtx = getProcContext();
+    if (!procCtx) return;
+    const image = procCtx.getImageData(0, 0, proc.width, proc.height);
+    const roi = state.tracker.gate.roi(proc.width, proc.height);
+    try {
+      detection = state.tracker.detect(image, state.tracker.target, roi);
+    } catch (error) {
+      reportRuntimeError(error, 'Tracker error');
+      moveCrosshair(null);
+      updateHud();
+      return;
+    }
+  }
+  if (detection && detection.kind === 'skin') {
+    state.lastLocalSkin = {
+      at: performance.now(),
+      raw: [detection.raw[0] / proc.width, detection.raw[1] / proc.height],
+      confidence: detection.confidence,
+    };
+  }
+  const activeLabel = detection && detection.kind === 'skin' ? ' · finger' : '';
+  setText('trackState', detection ? `tracking ${(detection.confidence * 100) | 0}%${activeLabel}` : 'searching');
+  $('confidenceFill').style.width = `${((detection ? detection.confidence : 0) * 100).toFixed(0)}%`;
 
-  if (!detection || !confidenceGate(detection.confidence, 0.12)) {
+  const minimum = detection?.kind === 'skin' ? 0.16 : 0.12;
+  if (!detection || !confidenceGate(detection.confidence, minimum)) {
+    resetVirtualGestures(true);
+    if (state.activeStroke) finalizeStroke();
+    state.stableFrames = 0;
+    state.lastAcceptedRaw = null;
+    state.lastAcceptedAt = 0;
     state.lostFrames++;
     if (state.lostFrames > 6) onTrackingLost();
     moveCrosshair(null);
@@ -365,8 +813,16 @@ function processFrame(now) {
     return;
   }
   state.lostFrames = 0;
+  const tracked = { x: detection.x / proc.width, y: detection.y / proc.height };
+  const continuous = state.lastAcceptedRaw && now - state.lastAcceptedAt < 220;
+  const jump = continuous ? dist(state.lastAcceptedRaw.x, state.lastAcceptedRaw.y, tracked.x, tracked.y) : 0;
+  const jumpLimit = detection.source === 'mediapipe' ? 0.35 : 0.1;
+  state.stableFrames = continuous && jump <= jumpLimit ? Math.min(999, state.stableFrames + 1) : 1;
+  state.lastAcceptedRaw = tracked;
+  state.lastAcceptedAt = now;
+  const canDraw = state.stableFrames >= 3 && detection.confidence >= 0.26;
   const velocity = [(detection.velocity?.[0] || 0) / proc.width, (detection.velocity?.[1] || 0) / proc.height];
-  let raw = { x: detection.x / proc.width, y: detection.y / proc.height };
+  let raw = { x: tracked.x, y: tracked.y };
   raw = predictPoint(raw, velocity, settings().latencyMs || 0);
   raw.x = clamp(raw.x, 0, 1);
   raw.y = clamp(raw.y, 0, 1);
@@ -376,6 +832,7 @@ function processFrame(now) {
   let boardPoint = { x: raw.x, y: raw.y, calibrated: false };
   if (state.calibration.homography) boardPoint = state.calibration.project(raw);
   if (settings().invertY) boardPoint.y = 1 - boardPoint.y;
+  const pointerPoint = { x: clamp(boardPoint.x, 0, 1), y: clamp(boardPoint.y, 0, 1) };
   if (settings().snap) boardPoint = snapPoint(boardPoint, settings().gridSize || 0.05);
   state.lastBoardPoint = boardPoint;
 
@@ -385,24 +842,40 @@ function processFrame(now) {
   }
   moveCrosshair(boardPoint);
   drawOverlayCamera(detection);
-  handleMode(boardPoint, dt);
+  if (settings().livePointer && state.control.connected && !state.calibrating) {
+    if (now - state.lastPointerSentAt >= 16) {
+      state.lastPointerSentAt = now;
+      state.control.move(pointerPoint.x, pointerPoint.y);
+    }
+  } else {
+    state.lastPointerSentAt = 0;
+  }
+  handleHandGestures(useMediaPipe ? hand : null, pointerPoint, now);
+  handleMode(boardPoint, dt, canDraw);
   updateReadouts(boardPoint, detection);
   updateHud();
 }
 
 function onTrackingLost() {
+  resetVirtualGestures(true);
   if (state.activeStroke) {
     finalizeStroke();
   }
+  state.stableFrames = 0;
   state.gestures.reset();
 }
 
-function handleMode(point) {
+function handleMode(point, dt, canDraw = true) {
   const mode = settings().mode;
   if (state.calibrating) return;
   if (!isInsideBoard(point)) return;
-  if (mode === 'draw') appendStroke(point);
-  else if (mode === 'erase') eraseAt(point);
+  if (mode === 'draw') {
+    if (!canDraw) {
+      if (state.activeStroke) finalizeStroke();
+      return;
+    }
+    appendStroke(point);
+  } else if (mode === 'erase') eraseAt(point);
 }
 
 function isInsideBoard(point) {
@@ -431,7 +904,13 @@ function appendStroke(point) {
     state.activeStroke.points[1] = { x: point.x, y: point.y };
   } else {
     const last = state.activeStroke.points[state.activeStroke.points.length - 1];
-    if (dist(last.x, last.y, point.x, point.y) < 0.004) return;
+    const gap = dist(last.x, last.y, point.x, point.y);
+    if (gap < 0.004) return;
+    if (gap > 0.1) {
+      finalizeStroke();
+      appendStroke(point);
+      return;
+    }
     state.activeStroke.points.push({ x: point.x, y: point.y });
   }
   if (shape) {
@@ -527,8 +1006,11 @@ function drawOverlayCamera(detection) {
   const c = ctx.overlayCamera;
   if (!c) return;
   c.clearRect(0, 0, canvas.width, canvas.height);
-  const quad = state.detectedQuad;
-  if (quad && ($('showQuad')?.checked ?? true)) {
+  if (state.running && state.handCanvas) {
+    c.drawImage(state.handCanvas, 0, 0, canvas.width, canvas.height);
+  }
+  const quad = state.detectedQuad?.corners;
+  if (Array.isArray(quad) && quad.length === 4 && ($('showQuad')?.checked ?? true)) {
     c.strokeStyle = '#2457d6';
     c.lineWidth = 2;
     c.beginPath();
@@ -547,6 +1029,24 @@ function drawOverlayCamera(detection) {
       c.fill();
     });
   }
+  if (detection?.hand) {
+    const pts = detection.hand.points;
+    const links = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+    c.strokeStyle = 'rgba(52, 211, 153, 0.8)';
+    c.lineWidth = 1.5;
+    for (const [a, b] of links) {
+      c.beginPath();
+      c.moveTo(pts[a].nx * canvas.width, pts[a].ny * canvas.height);
+      c.lineTo(pts[b].nx * canvas.width, pts[b].ny * canvas.height);
+      c.stroke();
+    }
+    c.fillStyle = '#34d399';
+    for (const p of pts) {
+      c.beginPath();
+      c.arc(p.nx * canvas.width, p.ny * canvas.height, 2.2, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
   if (detection) {
     const proc = $('proc');
     const x = (detection.raw[0] / proc.width) * canvas.width;
@@ -561,13 +1061,20 @@ function drawOverlayCamera(detection) {
   }
 }
 
+function updateBoardHint() {
+  const hint = $('boardHint');
+  if (!hint) return;
+  hint.hidden = Boolean(state.detectedQuad) || Boolean(state.calibrating);
+}
+
 function updateReadouts(point, detection) {
   setText('pointReadout', `Point: ${(point.x * 100).toFixed(1)}%, ${(point.y * 100).toFixed(1)}%`);
   setText('calibrationReadout', state.calibration.homography
     ? `Calibration: ${state.calibration.source || 'saved'}`
     : 'Calibration: not saved');
   setText('hudMap', `Board: ${(point.x * 100).toFixed(1)},${(point.y * 100).toFixed(1)}`);
-  setText('hudTracker', `Tracker: ${detection ? `${(detection.confidence * 100) | 0}% · ${detection.blob.size}px` : 'lost'}`);
+  const detail = detection ? (detection.source === 'mediapipe' ? 'mediapipe' : `${detection.blob.size}px`) : '';
+  setText('hudTracker', `Tracker: ${detection ? `${(detection.kind === 'skin' ? 'finger' : detection.target)} ${(detection.confidence * 100) | 0}% · ${detail}` : 'lost'}`);
 }
 
 function updateHud() {
@@ -583,8 +1090,8 @@ function updateHud() {
       : '';
   }
   if ($('fpsReadout')) $('fpsReadout').textContent = `FPS: ${state.fps.toFixed(0)}`;
-  if (!settings().showHud) $('.statusbar').style.display = 'none';
-  else $('.statusbar').style.display = '';
+  const statusbar = $('statusbar');
+  if (statusbar) statusbar.style.display = settings().showHud ? '' : 'none';
 }
 
 function onControlEvent(type, point) {
@@ -627,17 +1134,28 @@ function playClick() {
 
 function frameLoop(now) {
   requestAnimationFrame(frameLoop);
-  const delta = now - state.lastFrameAt;
-  state.lastFrameAt = now;
-  if (delta > 0) {
-    state.fpsSamples.push(1000 / delta);
-    if (state.fpsSamples.length > 40) state.fpsSamples.shift();
-    state.fps = state.fpsSamples.reduce((s, v) => s + v, 0) / state.fpsSamples.length;
+  if (document.hidden) return;
+  try {
+    const delta = now - state.lastFrameAt;
+    state.lastFrameAt = now;
+    if (delta > 0) {
+      state.fpsSamples.push(1000 / delta);
+      if (state.fpsSamples.length > 40) state.fpsSamples.shift();
+      state.fps = state.fpsSamples.reduce((s, v) => s + v, 0) / state.fpsSamples.length;
+    }
+    if (!settings().reduceMotion || !state.running) {
+      try {
+        drawUnderlay();
+      } catch (error) {
+        reportRuntimeError(error, 'Underlay error');
+      }
+    }
+    processFrame(now);
+    if (state.calibrating) drawCalibrationOverlay();
+    if (state.detectedQuad && !state.calibrating && ctx.overlay) drawBoardOutline();
+  } catch (error) {
+    reportRuntimeError(error, 'Frame error');
   }
-  if (!settings().reduceMotion || !state.running) drawUnderlay();
-  processFrame(now);
-  if (state.calibrating) drawCalibrationOverlay();
-  if (state.detectedQuad && !state.calibrating && ctx.overlay) drawBoardOutline();
 }
 
 function drawUnderlay() {
@@ -692,34 +1210,13 @@ function drawBoardOutline() {
   const canvas = $('overlayCanvas');
   const c = ctx.overlay;
   c.clearRect(0, 0, canvas.width, canvas.height);
-  drawGrid(c, canvas.width, canvas.height);
   drawLaser(c, canvas.width, canvas.height);
   if (!$('showQuad')?.checked) return;
-  const quad = state.detectedQuad.corners.map(([x, y]) => [x * canvas.width, y * canvas.height]);
-  c.strokeStyle = 'rgba(36,87,214,0.75)';
-  c.setLineDash([8, 6]);
-  c.lineWidth = 2;
-  c.beginPath();
-  quad.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
-  c.closePath();
-  c.stroke();
-  c.setLineDash([]);
-  if (settings().showCandidates && state.aiCandidates.length) {
-    c.setLineDash([4, 4]);
-    c.strokeStyle = 'rgba(132,204,22,0.6)';
-    state.aiCandidates.forEach((candidate) => {
-      c.beginPath();
-      candidate.quad.forEach(([x, y], i) => {
-        const sx = x * canvas.width;
-        const sy = y * canvas.height;
-        if (i === 0) c.moveTo(sx, sy);
-        else c.lineTo(sx, sy);
-      });
-      c.closePath();
-      c.stroke();
-    });
-    c.setLineDash([]);
-  }
+  c.save();
+  c.strokeStyle = 'rgba(36,87,214,0.5)';
+  c.lineWidth = 3;
+  c.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+  c.restore();
 }
 
 function drawCalibrationOverlay() {
@@ -785,7 +1282,7 @@ function beginCalibration() {
   $('btnCancelCalibration').hidden = false;
   $('btnCalibrate').textContent = 'Recalibrate';
   setText('modeTitle', 'Calibrate board corners');
-  $('boardHint').hidden = true;
+  updateBoardHint();
   toast('Tap or drag the four board corners', 'info');
 }
 
@@ -796,7 +1293,7 @@ function cancelCalibration() {
   $('btnApplyCalibration').hidden = true;
   $('btnCancelCalibration').hidden = true;
   $('calibrationHint').hidden = true;
-  $('boardHint').hidden = false;
+  updateBoardHint();
   setText('modeTitle', `${settings().mode[0].toUpperCase()}${settings().mode.slice(1)} mode`);
 }
 
@@ -810,6 +1307,7 @@ function applyCalibration() {
   state.consensus.reset();
   state.detectedQuad = { corners, source: 'manual', score: 1 };
   cancelCalibration();
+  updateBoardHint();
   redrawInk();
   toast('Calibration saved', 'success');
 }
@@ -887,55 +1385,60 @@ async function detectBoard(options = {}) {
   if (state.processing) return;
   state.processing = true;
   setText('aiState', 'working…');
-  toast(options.silent ? 'Auto-detecting board…' : 'Detecting board with AI…', 'info', 1800);
+  toast(options.silent ? 'Auto-detecting board…' : 'Detecting board…', 'info', 1800);
   try {
     const frame = captureFrame(960);
     if (!frame) throw new Error('No frame available');
     let quad = null;
-    let provider = 'builtin';
-    let aiError = '';
-    if (settings().aiEnabled) {
-      const result = await state.ai.detectBoard({ dataUrl: frame.dataUrl, width: frame.width, height: frame.height });
-      if (result.quad) {
-        quad = result.quad;
-        provider = result.provider;
-      } else if (result.errors?.length) {
-        aiError = result.errors.join('; ');
+    let provider = 'on-device';
+    let score = 0;
+    let aiResult = null;
+    if (settings().aiEnabled && settings().aiOrder?.includes('nvidia')) {
+      try {
+        aiResult = await state.ai.detectBoardWithNvidia({
+          dataUrl: frame.dataUrl,
+          width: frame.width,
+          height: frame.height,
+        });
+      } catch {
+        aiResult = null;
       }
     }
-    let score = 0;
-    if (quad) {
-      const pixelQuad = quad.map(([x, y]) => [x * frame.width, y * frame.height]);
-      const refined = state.detector.analyze(frame.image);
-      score = 0.6;
-      if (refined.found) {
-        state.aiCandidates = [refined, ...(refined.candidates || []).map((c) => ({ quad: c.quad, score: c.score }))];
-        const aiQuality = Math.max(0, 1 - quadDistance(quad, refined.quad));
-        if (aiQuality > 0.55) {
-          quad = orderNorm(refined.quad, frame.width, frame.height);
-          score = refined.score;
-        }
-      }
-    } else {
-      const result = state.detector.analyze(frame.image);
-      if (result.found) {
-        quad = orderNorm(result.quad, frame.width, frame.height);
-        score = result.score;
-        provider = 'builtin';
-        state.aiCandidates = (result.candidates || []).map((c) => ({ quad: orderNorm(c.quad, frame.width, frame.height), score: c.score }));
+    const result = state.detector.analyze(frame.image);
+    if (result.found) {
+      quad = orderNorm(result.quad, frame.image.width, frame.image.height);
+      score = result.score;
+      state.aiCandidates = (result.candidates || []).map((c) => ({ quad: orderNorm(c.quad, frame.image.width, frame.image.height), score: c.score }));
+    }
+    if (aiResult?.quad) {
+      const aiQuad = orderNorm(aiResult.quad, 1, 1);
+      const aiArea = polygonArea(aiQuad);
+      const aiTouchesEdge = aiQuad.some(([x, y]) => x < 0.012 || x > 0.988 || y < 0.012 || y > 0.988);
+      const aiConfidence = clamp(aiResult.confidence || 0.78, 0.2, 1);
+      const localArea = quad ? polygonArea(quad) : 0;
+      const localConfident = Boolean(quad) && score >= 0.18 && localArea >= 0.05;
+      const aiPlausible = !aiTouchesEdge && aiArea >= 0.04 && aiArea <= 0.9 && aiConfidence >= 0.45;
+      if (aiPlausible && !localConfident) {
+        quad = aiQuad;
+        provider = 'nvidia';
+        score = aiConfidence;
       }
     }
     if (!quad) {
       setText('aiState', 'not found');
-      toast(aiError ? `Board not found (${aiError})` : 'Board not found — try Calibrate', 'warning', 5000);
+      toast('Board not found — try Calibrate', 'warning', 5000);
       return;
     }
-    const consensus = state.consensus.push(ensureOrder(quad));
-    if (consensus && consensus.count >= 2 && consensus.spread < 0.09) quad = consensus.corners;
+    if (provider === 'on-device') {
+      const consensus = state.consensus.push(ensureOrder(quad));
+      if (consensus && consensus.count >= 2 && consensus.spread < 0.09) quad = consensus.corners;
+    }
     state.detectedQuad = { corners: quad, source: provider, score };
     state.calibration.setFromCameraQuad(quad, provider, score);
-    if (!options.silent) toast(`Board detected via ${provider} · ${Math.round(score * 100)}%`, 'success');
-    setText('aiState', `${provider} ${Math.round(score * 100)}%`);
+    state.consensus.reset();
+    updateBoardHint();
+    if (!options.silent) toast(`Board detected · ${Math.round(score * 100)}%`, 'success');
+    setText('aiState', `ready ${Math.round(score * 100)}%`);
     redrawInk();
   } catch (error) {
     setText('aiState', 'error');
@@ -1006,20 +1509,34 @@ async function saveBoardPng() {
 }
 
 function connectControl() {
-  state.settings.controlUrl = $('controlUrl').value.trim();
-  state.settings.controlToken = $('controlToken').value;
+  const url = $('controlUrl').value.trim() || DEFAULTS.controlUrl;
+  const token = $('controlToken').value.trim();
+  state.settings.controlUrl = url;
+  state.settings.controlToken = token;
   persistSettings();
-  state.control.configure(state.settings.controlUrl, state.settings.controlToken);
+  if (!token) {
+    setText('controlState', 'offline');
+    setText('controlInfo', 'Enter the pairing token printed by the agent console.');
+    toast('Bridge: pairing token required', 'warning');
+    return;
+  }
+  state.control.configure(url, token);
+  const needsLocalHint = typeof location !== 'undefined' && location.protocol === 'https:' && /^ws:\/\//i.test(url);
   state.control.connect()
     .then((device) => {
       setText('controlState', 'linked');
       $('controlState').classList.add('live');
-      setText('controlInfo', `Connected to ${device.host || 'device'}${device.screen ? ` · ${device.screen.width}×${device.screen.height}` : ''}`);
-      toast('Device bridge connected', 'success');
+      const backend = device.backend ? ` · control: ${device.backend}` : '';
+      setText('controlInfo', `Connected to ${device.host || 'device'}${device.screen ? ` · ${device.screen.width}×${device.screen.height}` : ''}${backend}`);
+      if (device.backend === 'none') toast('Bridge connected, but no input backend is available', 'warning', 6000);
+      else toast('Device bridge connected', 'success');
     })
     .catch((error) => {
+      const hint = needsLocalHint
+        ? ' HTTPS pages block ws:// bridges. Open the local app served by the bridge at http://127.0.0.1:8080/ on this computer, or use a wss:// bridge URL.'
+        : '';
       setText('controlState', 'offline');
-      setText('controlInfo', error.message);
+      setText('controlInfo', `${error.message}${hint}`);
       toast(`Bridge: ${error.message}`, 'error');
     });
 }
@@ -1056,29 +1573,84 @@ async function runControlAction(action) {
   }
 }
 
-function loadPuter() {
-  if (window.puter) {
-    toast('Puter.js already available', 'info');
-    return;
-  }
-  const script = document.createElement('script');
-  script.src = 'https://js.puter.com/v2/';
-  script.onload = () => toast('Puter.js vision ready (keyless)', 'success');
-  script.onerror = () => toast('Could not load Puter.js', 'error');
-  document.head.appendChild(script);
+let assistantRetryTimer = null;
+let assistantRun = 0;
+
+function cancelAssistantRetry() {
+  if (assistantRetryTimer) clearTimeout(assistantRetryTimer);
+  assistantRetryTimer = null;
 }
 
-async function testProviders() {
-  setText('aiState', 'testing…');
-  const status = await state.ai.providersStatus();
-  const parts = Object.entries(status).map(([k, v]) => `${k}: ${v ? 'ready' : 'off'}`);
-  setText('aiStatus', parts.join(' · '));
-  setText('aiState', 'ready');
-  toast(`Providers — ${parts.join(', ')}`, 'info', 4200);
+function scheduleAssistantRetry(seconds, attempt) {
+  const button = $('btnAskAssistant');
+  let remaining = Math.max(1, Math.ceil(seconds));
+  const tick = () => {
+    if (remaining > 0) {
+      $('assistantAnswer').textContent = `Free AI is cooling down. Retrying automatically in ${remaining}s…`;
+      setText('assistantState', `wait ${remaining}s`);
+      remaining--;
+      assistantRetryTimer = setTimeout(tick, 1000);
+      return;
+    }
+    assistantRetryTimer = null;
+    button.disabled = false;
+    askSetupAssistant(attempt);
+  };
+  tick();
+}
+
+async function askSetupAssistant(attempt = 0) {
+  const prompt = $('assistantPrompt').value.trim();
+  if (!prompt) {
+    toast('Type a question first', 'warning');
+    return;
+  }
+  if (attempt === 0) {
+    cancelAssistantRetry();
+    assistantRun++;
+  }
+  const run = assistantRun;
+  const button = $('btnAskAssistant');
+  button.disabled = true;
+  setText('assistantState', attempt ? 'retrying…' : 'thinking…');
+  $('assistantAnswer').textContent = 'Thinking…';
+  let retrying = false;
+  try {
+    const result = await state.ai.askAssistant(prompt);
+    if (run !== assistantRun) return;
+    if (result.text) {
+      $('assistantAnswer').textContent = result.text;
+      setText('assistantState', 'ready');
+      toast('AI helper replied', 'success', 1800);
+      return;
+    }
+    if (result.retryAfter > 0 && attempt === 0) {
+      retrying = true;
+      scheduleAssistantRetry(result.retryAfter, 1);
+      return;
+    }
+    const message = result.error || 'No assistant provider available';
+    $('assistantAnswer').textContent = `Could not get an answer: ${message}`;
+    setText('assistantState', 'error');
+    toast('AI helper could not answer', 'error', 5000);
+  } catch (error) {
+    if (run !== assistantRun) return;
+    $('assistantAnswer').textContent = `AI helper failed: ${error.message}`;
+    setText('assistantState', 'error');
+    toast(`AI helper failed: ${error.message}`, 'error', 5000);
+  } finally {
+    if (!retrying && run === assistantRun) button.disabled = false;
+  }
 }
 
 function applySettingsToUI() {
   const s = settings();
+  state.tracker.sensitivity = s.threshold;
+  state.tracker.minBlob = s.minBlob;
+  state.tracker.kalman.r = s.smoothing;
+  state.tracker.kalman.q = s.smoothing / 2;
+  state.tracker.filterX.minCutoff = clamp(2.2 - s.smoothing * 7, 0.35, 2.2);
+  state.tracker.filterY.minCutoff = state.tracker.filterX.minCutoff;
   $('threshold').value = s.threshold;
   setText('thresholdValue', Number(s.threshold).toFixed(2));
   $('minBlob').value = s.minBlob;
@@ -1089,15 +1661,13 @@ function applySettingsToUI() {
   $('width').value = s.width;
   setText('widthValue', s.width);
   $('btnMirror').classList.toggle('active', s.mirror);
+  $('video').classList.toggle('mirrored', s.mirror);
   $('invertY').checked = s.invertY;
   $('resSelect').value = s.resolution;
-  $('aiEnabled').checked = s.aiEnabled;
-  $('aiProvider').value = (s.aiOrder || []).join(',');
-  $('ollamaBase').value = s.ollamaBase;
-  $('ollamaModel').value = s.ollamaModel;
   $('autoDetect').checked = s.autoDetect;
   $('controlUrl').value = s.controlUrl;
   $('controlToken').value = s.controlToken;
+  $('livePointer').checked = s.livePointer !== false;
   $('setDwell').value = s.dwellMs;
   $('setRightClick').value = s.rightClickMs;
   $('setScrollZone').value = s.scrollZone;
@@ -1115,13 +1685,15 @@ function applySettingsToUI() {
   if ($('snapGrid')) $('snapGrid').checked = s.snap;
   if ($('gridSize')) $('gridSize').value = String(s.gridSize);
   if ($('toolSelect')) $('toolSelect').value = s.tool || 'pen';
-  setText('aboutText', `CamBoard ${VERSION} · keyless AI · local processing · ${state.calibration.homography ? 'calibrated' : 'not calibrated'}`);
+  setText('aboutText', `CamBoard ${VERSION} · NVIDIA AI · local processing · ${state.calibration.homography ? 'calibrated' : 'not calibrated'}`);
   updateHud();
 }
 
 function bindSettingsInputs() {
   const bind = (id, key, transform = (v) => v) => {
-    $(id).addEventListener('input', (event) => {
+    const element = $(id);
+    if (!element) return;
+    element.addEventListener('input', (event) => {
       const value = event.target.type === 'checkbox' ? event.target.checked : (event.target.type === 'range' || event.target.type === 'number' ? Number(event.target.value) : event.target.value);
       state.settings[key] = transform(value);
       persistSettings();
@@ -1135,13 +1707,10 @@ function bindSettingsInputs() {
   bind('width', 'width');
   bind('invertY', 'invertY');
   bind('resSelect', 'resolution');
-  bind('aiEnabled', 'aiEnabled');
-  bind('aiProvider', 'aiOrder', (v) => v.split(','));
-  bind('ollamaBase', 'ollamaBase', (v) => { state.ai.ollamaBase = v; return v; });
-  bind('ollamaModel', 'ollamaModel', (v) => { state.ai.ollamaModel = v; return v; });
   bind('autoDetect', 'autoDetect');
   bind('controlUrl', 'controlUrl');
   bind('controlToken', 'controlToken');
+  bind('livePointer', 'livePointer');
   bind('setDwell', 'dwellMs');
   bind('setRightClick', 'rightClickMs');
   bind('setScrollZone', 'scrollZone');
@@ -1163,6 +1732,7 @@ function bindSettingsInputs() {
 function setMode(mode) {
   state.settings.mode = mode;
   persistSettings();
+  resetVirtualGestures(true);
   state.gestures.enabled = mode === 'click' || mode === 'scroll';
   state.gestures.setPhase(mode === 'scroll' ? 'scroll' : 'idle');
   $$('.mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
@@ -1174,6 +1744,7 @@ function bindControls() {
   $('btnStart').addEventListener('click', () => startCamera());
   $('btnPause').addEventListener('click', () => {
     state.paused = !state.paused;
+    if (!state.paused) state.lastProcessAt = 0;
     $('btnPause').textContent = state.paused ? 'Resume' : 'Pause';
   });
   $('btnSwitchCamera').addEventListener('click', () => {
@@ -1200,18 +1771,30 @@ function bindControls() {
     const cy = point ? point.y * proc.height : proc.height / 2;
     const target = learnTarget(getProcImageData(), cx, cy, 7);
     if (!target) {
-      toast('Could not sample a bright marker there', 'warning');
+      toast('No usable marker color there — aim a marker at the center or use Finger / skin', 'warning', 4200);
       return;
     }
     target.name = 'custom';
     state.customTarget = target;
     state.tracker.target = target;
+    state.tracker.reset();
+    state.lastRawPoint = null;
     saveJSON(STORAGE.target, target);
     populateTargets();
     $('targetSelect').value = 'custom';
     state.settings.target = 'custom';
     persistSettings();
     toast(`Learned marker color (hue ${target.h.toFixed(0)}°)`, 'success');
+  });
+  $('btnResetTracking').addEventListener('click', () => {
+    state.settings.threshold = DEFAULTS.threshold;
+    state.settings.minBlob = DEFAULTS.minBlob;
+    state.settings.smoothing = DEFAULTS.smoothing;
+    state.settings.target = 'finger';
+    persistSettings();
+    populateTargets();
+    applySettingsToUI();
+    toast('Tracking reset to finger defaults', 'success');
   });
   $('targetSelect').addEventListener('change', (event) => {
     state.settings.target = event.target.value;
@@ -1254,8 +1837,11 @@ function bindControls() {
     else state.browserDevice.goFullscreen(document.documentElement);
   });
   $('btnDetectBoard').addEventListener('click', () => detectBoard());
-  $('btnTestAi').addEventListener('click', testProviders);
-  $('btnLoadPuter').addEventListener('click', loadPuter);
+  $('btnAskAssistant').addEventListener('click', () => askSetupAssistant());
+  $$('[data-assistant-prompt]').forEach((button) => button.addEventListener('click', () => {
+    $('assistantPrompt').value = button.dataset.assistantPrompt || '';
+    askSetupAssistant();
+  }));
   $('btnHud').addEventListener('click', () => { state.settings.showHud = !state.settings.showHud; persistSettings(); applySettingsToUI(); });
   $('btnHelp').addEventListener('click', () => openModal('helpModal'));
   $('btnSettings').addEventListener('click', () => openModal('settingsModal'));
@@ -1283,6 +1869,8 @@ function bindControls() {
   $('btnClearCalibration').addEventListener('click', () => {
     state.calibration.clear();
     state.detectedQuad = null;
+    state.consensus.reset();
+    updateBoardHint();
     toast('Calibration cleared', 'info');
     applySettingsToUI();
   });
@@ -1318,7 +1906,16 @@ function bindControls() {
   });
   window.addEventListener('resize', debounce(resizeCanvases, 160));
   window.addEventListener('orientationchange', () => setTimeout(resizeCanvases, 300));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.running) startCamera(); });
+  document.addEventListener('pointerdown', ensureBackgroundAudio, { once: true });
+  document.addEventListener('keydown', ensureBackgroundAudio, { once: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      startBackgroundLoop();
+    } else {
+      stopBackgroundLoop();
+      if (state.running) $('video')?.play().catch(() => {});
+    }
+  });
 }
 
 function bindShortcuts() {
@@ -1377,11 +1974,25 @@ function init() {
   state.tracker.filterY.minCutoff = state.tracker.filterX.minCutoff;
   state.tracker.minBlob = settings().minBlob;
   if (state.calibration.corners) state.detectedQuad = { corners: state.calibration.corners, source: state.calibration.source, score: state.calibration.score };
+  updateBoardHint();
   enumerateDevices();
+  if (state.tracker.target?.kind === 'skin') ensureHandTracker();
   requestAnimationFrame(frameLoop);
   registerServiceWorker();
   updateHud();
   toast('CamBoard ready — start the camera', 'info', 2600);
 }
 
-init();
+window.addEventListener('error', (event) => {
+  reportRuntimeError(event.error || new Error(event.message || 'Script error'), 'Script error');
+});
+window.addEventListener('unhandledrejection', (event) => {
+  reportRuntimeError(event.reason || new Error('Unhandled rejection'), 'Promise error');
+});
+
+try {
+  init();
+} catch (error) {
+  reportRuntimeError(error, 'Startup error');
+  requestAnimationFrame(frameLoop);
+}

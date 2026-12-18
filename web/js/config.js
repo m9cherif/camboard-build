@@ -19,18 +19,21 @@ export const DEFAULTS = {
   deviceId: '',
   fps: 30,
   aiEnabled: true,
-  aiOrder: ['ollama', 'puter'],
+  aiOrder: ['nvidia', 'ollama', 'pollinations'],
   ollamaBase: 'http://127.0.0.1:11434',
   ollamaModel: 'llava',
   pollinationsBase: 'https://text.pollinations.ai',
-  puterModel: 'gpt-4o',
+  pollinationsModel: 'openai',
+  nvidiaProxy: '/web/api/nvidia.php',
+  nvidiaModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
   dwellMs: 900,
   rightClickMs: 1800,
   scrollZone: 0.18,
   scrollSpeed: 220,
-  target: 'red',
-  controlUrl: '',
+  target: 'finger',
+  controlUrl: 'ws://127.0.0.1:8765',
   controlToken: '',
+  livePointer: true,
   autoDetect: true,
   showHud: true,
   showCandidates: false,
@@ -48,6 +51,32 @@ export function loadSettings() {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE.settings) : null;
     if (raw) Object.assign(base, JSON.parse(raw));
+    let changed = false;
+    if (base.grid) { base.grid = false; changed = true; }
+    if (!base.trackerMigrated) {
+      if (base.target === 'red') base.target = 'finger';
+      base.trackerMigrated = true;
+      changed = true;
+    }
+    if (!base.trackerMigratedV2) {
+      if (base.target === 'custom') base.target = 'finger';
+      base.trackerMigratedV2 = true;
+      changed = true;
+    }
+    if ('pollinationsKey' in base) { delete base.pollinationsKey; changed = true; }
+    if ('puterModel' in base) { delete base.puterModel; changed = true; }
+    if (base.pollinationsBase !== 'https://text.pollinations.ai') { base.pollinationsBase = 'https://text.pollinations.ai'; changed = true; }
+    if (base.pollinationsModel !== 'openai') { base.pollinationsModel = 'openai'; changed = true; }
+    if (!base.nvidiaMigratedV1) {
+      base.aiOrder = ['nvidia', 'ollama', 'pollinations'];
+      base.nvidiaProxy = '/web/api/nvidia.php';
+      base.nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+      base.nvidiaMigratedV1 = true;
+      changed = true;
+    }
+    if (!base.nvidiaProxy) { base.nvidiaProxy = '/web/api/nvidia.php'; changed = true; }
+    if (!base.nvidiaModel) { base.nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b'; changed = true; }
+    if (changed && raw && typeof localStorage !== 'undefined') localStorage.setItem(STORAGE.settings, JSON.stringify(base));
   } catch { /* ignore */ }
   return base;
 }
@@ -79,4 +108,4 @@ export const RESOLUTIONS = {
   '1920x1080': { width: 1920, height: 1080 },
 };
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.15';

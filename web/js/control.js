@@ -50,6 +50,16 @@ export class DeviceController extends EventTarget {
     this.emit();
     return new Promise((resolve, reject) => {
       let settled = false;
+      const fail = (message) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.state = 'error';
+        this.lastError = message;
+        this.emit();
+        try { this.socket?.close(); } catch { /* ignore */ }
+        reject(new Error(message));
+      };
       try {
         this.socket = new WebSocket(this.url);
       } catch (error) {
@@ -60,17 +70,10 @@ export class DeviceController extends EventTarget {
         return;
       }
       const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          this.lastError = 'Connection timed out';
-          this.state = 'error';
-          this.emit();
-          try { this.socket.close(); } catch { /* ignore */ }
-          reject(new Error(this.lastError));
-        }
+        fail('Connection timed out — check the bridge is running and the URL/port are reachable');
       }, 6000);
       this.socket.onopen = () => {
-        this.send('hello', { token: this.token, client: 'web', version: 2 });
+        this.socket.send(JSON.stringify({ type: 'hello', token: this.token, client: 'web', version: 2 }));
       };
       this.socket.onmessage = (event) => {
         let msg;
@@ -85,6 +88,8 @@ export class DeviceController extends EventTarget {
             this.flush();
             resolve(this.device);
           }
+        } else if (msg.type === 'error' && !msg.id) {
+          fail(msg.message === 'invalid token' ? 'Invalid pairing token — copy the token printed by the agent' : (msg.message || 'Bridge rejected the connection'));
         } else if (msg.type === 'ack' || msg.type === 'error') {
           if (msg.id && this.pending.has(msg.id)) {
             const { resolve: res, reject: rej, sentAt } = this.pending.get(msg.id);
@@ -100,13 +105,16 @@ export class DeviceController extends EventTarget {
         }
       };
       this.socket.onclose = () => {
-        this.state = 'idle';
         this.socket = null;
+        if (!settled) {
+          fail('Bridge closed the connection — check the agent console for the pairing token and startup errors');
+          return;
+        }
+        if (this.state !== 'error') this.state = 'idle';
         this.emit();
       };
       this.socket.onerror = () => {
-        this.lastError = 'Bridge connection error';
-        this.emit();
+        if (!settled) fail('Bridge connection failed — is the agent running and reachable?');
       };
     });
   }

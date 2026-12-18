@@ -1,9 +1,9 @@
-const CACHE = 'camboard-v3';
+const CACHE = 'camboard-v32';
 const ASSETS = [
   '/',
   '/index.html',
-  '/web/styles.css',
-  '/web/js/main.js',
+  '/web/styles.css?v=0.4.15',
+  '/web/js/main.js?v=0.4.15',
   '/web/js/geometry.js',
   '/web/js/detector.js',
   '/web/js/tracker.js',
@@ -14,6 +14,8 @@ const ASSETS = [
   '/web/js/recorder.js',
   '/web/js/ui.js',
   '/web/js/config.js',
+  '/web/js/hand_tracker.js',
+  '/web/js/gesture_detector.js',
   '/web/manifest.webmanifest',
   '/assets/icon.svg',
 ];
@@ -26,6 +28,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || new URL(request.url).origin !== location.origin) return;
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).then((response) => {
+        const copy = response.clone();
+        caches.open(CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
+        return response;
+      }).catch(() => caches.match('/index.html')),
+    );
+    return;
+  }
   event.respondWith(
     caches.match(request).then((cached) => cached || fetch(request).then((response) => {
       const copy = response.clone();

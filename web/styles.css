@@ -76,7 +76,8 @@ button.ghost:hover { background: #ffffff99; color: var(--ink); }
 button.ghost.small { font-size: 12px; padding: 7px 10px; }
 button.toggle.active { background: var(--blue-soft); border-color: #b7c8fa; color: var(--blue); }
 button.record.recording { background: var(--danger); border-color: var(--danger); color: #fff; }
-.button-like { display: inline-flex; align-items: center; }
+.button-like { display: inline-flex; align-items: center; text-decoration: none; }
+.btn-row .button-like { flex: 1; justify-content: center; }
 
 .workspace { display: grid; grid-template-columns: 330px 1fr; gap: 20px; margin-top: 20px; align-items: start; }
 .sidebar { display: grid; gap: 16px; }
@@ -91,9 +92,9 @@ button.record.recording { background: var(--danger); border-color: var(--danger)
 }
 .chip.live { color: var(--good); background: #e8f7ee; }
 
-.preview-wrap { position: relative; aspect-ratio: 4 / 3; background: #101828; border-radius: 12px; overflow: hidden; }
+.preview-wrap { position: relative; aspect-ratio: 16 / 9; background: #101828; border-radius: 12px; overflow: hidden; }
 .preview-wrap video, .preview-overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.preview-wrap video { transform: scaleX(-1); }
+.preview-wrap video.mirrored { transform: scaleX(-1); }
 .hidden-proc { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .lens { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #ffffff55; font-size: 30px; pointer-events: none; }
 
@@ -104,11 +105,11 @@ button.record.recording { background: var(--danger); border-color: var(--danger)
 
 .field { display: grid; gap: 5px; margin-top: 10px; font-size: 12px; color: var(--muted); }
 .field > span { display: flex; justify-content: space-between; font-weight: 600; }
-.field input[type="text"], .field input[type="url"], .field input[type="password"], .field input[type="number"], .field select,
+.field input[type="text"], .field input[type="url"], .field input[type="password"], .field input[type="number"], .field select, .field textarea,
 .inline-form input, select {
   width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: #fff; color: var(--ink);
 }
-.field input:focus, select:focus, .inline-form input:focus { outline: 2px solid #b7c8fa; border-color: var(--blue); }
+.field input:focus, .field textarea:focus, select:focus, .inline-form input:focus { outline: 2px solid #b7c8fa; border-color: var(--blue); }
 .field input[type="range"] { accent-color: var(--blue); }
 .field.inline { grid-template-columns: auto 1fr; align-items: center; }
 
@@ -116,6 +117,7 @@ button.record.recording { background: var(--danger); border-color: var(--danger)
 .check input { accent-color: var(--blue); width: 16px; height: 16px; }
 
 .hint { font-size: 11.5px; color: var(--muted); margin: 8px 0 0; }
+.answer { white-space: pre-wrap; line-height: 1.5; }
 .privacy { font-size: 11.5px; line-height: 1.5; color: var(--muted); margin: 14px 0 2px; }
 
 .meter { height: 6px; border-radius: 999px; background: #eef1f7; margin-top: 12px; overflow: hidden; }

@@ -26,10 +26,13 @@ class Settings:
     grid_size: float = 0.05
     target: str = "red"
     ai: bool = True
-    ai_order: list[str] = field(default_factory=lambda: ["ollama", "puter"])
+    ai_order: list[str] = field(default_factory=lambda: ["nvidia", "ollama", "pollinations"])
     ollama_base: str = "http://127.0.0.1:11434"
     ollama_model: str = "llava"
     pollinations_base: str = "https://text.pollinations.ai"
+    pollinations_model: str = "openai"
+    nvidia_proxy: str = "https://camboard.chrif.net/web/api/nvidia.php"
+    nvidia_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     dwell_ms: int = 900
     right_click_ms: int = 1800
     scroll_zone: float = 0.18
@@ -38,8 +41,11 @@ class Settings:
     launch_allowlist: list[str] = field(default_factory=lambda: ["notepad", "calculator", "calc", "firefox", "chrome", "code", "vlc"])
     token: str = ""
     port: int = 8765
+    http_port: int = 8080
     host: str = "0.0.0.0"
     serve: bool = False
+    bridge_only: bool = False
+    calibrate: bool = False
     record: str = ""
     calibration_path: str = "calibration.json"
 
