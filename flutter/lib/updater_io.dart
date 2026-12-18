@@ -147,6 +147,7 @@ class UpdateManager {
     final marker = p.join(appDir.path, _markerName);
     await File(marker).writeAsString('restart', flush: true);
 
+    var helperStarted = false;
     try {
       final script = File(p.join(Directory.systemTemp.path, 'camboard-relaunch-${pid}.ps1'));
       await script.writeAsString(_relaunchScript, flush: true);
@@ -168,7 +169,12 @@ class UpdateManager {
         mode: ProcessStartMode.detached,
         workingDirectory: appDir.path,
       );
+      helperStarted = true;
     } catch (_) {}
+
+    if (!helperStarted) {
+      throw StateError('Could not start the update helper. CamBoard was not closed.');
+    }
 
     exit(0);
   }
