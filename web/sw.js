@@ -1,4 +1,4 @@
-const CACHE = 'camboard-v32';
+const CACHE = 'camboard-v33';
 const ASSETS = [
   '/',
   '/index.html',
@@ -28,6 +28,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || new URL(request.url).origin !== location.origin) return;
+  if (new URL(request.url).pathname.startsWith('/web/api/')) return;
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request).then((response) => {
