@@ -125,7 +125,12 @@ class UpdateManager {
           p.basename(exePath),
           marker,
         ];
-        await Process.start('powershell.exe', args, mode: ProcessStartMode.detached);
+        await Process.start(
+          _powershellPath,
+          args,
+          mode: ProcessStartMode.detached,
+          workingDirectory: appDir.path,
+        );
         return UpdateResult(changedFiles: changed.length, totalBytes: downloadedBytes, version: manifest.version);
       } catch (_) {
         try { await staging.delete(recursive: true); } catch (_) {}
@@ -139,8 +144,38 @@ class UpdateManager {
   static Future<void> restartAndApply() async {
     if (!Platform.isWindows) return;
     final appDir = Directory(p.dirname(Platform.resolvedExecutable));
-    await File(p.join(appDir.path, _markerName)).writeAsString('restart', flush: true);
+    final marker = p.join(appDir.path, _markerName);
+    await File(marker).writeAsString('restart', flush: true);
+
+    try {
+      final script = File(p.join(Directory.systemTemp.path, 'camboard-relaunch-${pid}.ps1'));
+      await script.writeAsString(_relaunchScript, flush: true);
+      await Process.start(
+        _powershellPath,
+        <String>[
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          script.path,
+          pid.toString(),
+          appDir.path,
+          p.basename(Platform.resolvedExecutable),
+          marker,
+        ],
+        mode: ProcessStartMode.detached,
+        workingDirectory: appDir.path,
+      );
+    } catch (_) {}
+
     exit(0);
+  }
+
+  static String get _powershellPath {
+    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    return p.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   }
 
   static String _safeLocalPath(String root, String relative) {
@@ -160,31 +195,103 @@ param(
   [string]$Exe,
   [string]$Marker
 )
-$ErrorActionPreference = 'SilentlyContinue'
-try { Wait-Process -Id $WaitPid -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 500
-$src = (Resolve-Path -LiteralPath $Source).Path
-$dst = (Resolve-Path -LiteralPath $Target).Path
-$files = Get-ChildItem -LiteralPath $src -Recurse -File
-foreach ($file in $files) {
-  $rel = $file.FullName.Substring($src.Length).TrimStart('\')
-  $dest = Join-Path $dst $rel
-  $parent = Split-Path -LiteralPath $dest -Parent
-  if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-  for ($i = 0; $i -lt 20; $i++) {
+$log = Join-Path $env:TEMP 'camboard-update.log'
+function Write-Log([string]$Message) {
+  try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) } catch {}
+}
+Write-Log "update helper started for pid $WaitPid"
+try {
+  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+  Write-Log "app exited; applying update"
+  Start-Sleep -Milliseconds 800
+  $src = (Resolve-Path -LiteralPath $Source).Path
+  $dst = (Resolve-Path -LiteralPath $Target).Path
+  $files = Get-ChildItem -LiteralPath $src -Recurse -File
+  foreach ($file in $files) {
+    $rel = $file.FullName.Substring($src.Length).TrimStart('\')
+    $dest = Join-Path $dst $rel
+    $parent = Split-Path -LiteralPath $dest -Parent
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $copied = $false
+    for ($i = 0; $i -lt 60; $i++) {
+      try {
+        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force -ErrorAction Stop
+        $copied = $true
+        break
+      } catch {
+        Start-Sleep -Milliseconds 300
+      }
+    }
+    if ($copied) { Write-Log "copied $rel" } else { Write-Log "FAILED to copy $rel" }
+  }
+  $shouldRelaunch = Test-Path -LiteralPath $Marker
+  if ($shouldRelaunch) {
+    $launch = Join-Path $dst $Exe
+    Write-Log "launching $launch"
     try {
-      Copy-Item -LiteralPath $file.FullName -Destination $dest -Force -ErrorAction Stop
-      break
+      Start-Process -FilePath $launch -WorkingDirectory $dst -ErrorAction Stop
+      Write-Log "launched $launch"
+      Remove-Item -LiteralPath $Marker -Force
     } catch {
-      Start-Sleep -Milliseconds 300
+      Write-Log "Start-Process failed: $_"
+      try {
+        & cmd.exe /c ('start "" /D "' + $dst + '" "' + $launch + '"')
+        Write-Log "launched via cmd"
+        Remove-Item -LiteralPath $Marker -Force
+      } catch {
+        Write-Log "cmd launch failed: $_"
+      }
+    }
+  } else {
+    Write-Log "no restart marker; update will apply on next launch"
+  }
+} catch {
+  Write-Log "update helper failed: $_"
+} finally {
+  try { Remove-Item -LiteralPath $Source -Recurse -Force } catch {}
+}
+''';
+
+  static const String _relaunchScript = r'''
+param(
+  [int]$WaitPid,
+  [string]$Target,
+  [string]$Exe,
+  [string]$Marker
+)
+$log = Join-Path $env:TEMP 'camboard-update.log'
+function Write-Log([string]$Message) {
+  try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) } catch {}
+}
+Write-Log "relaunch watchdog started for pid $WaitPid"
+try {
+  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+  for ($i = 0; $i -lt 120; $i++) {
+    if (-not (Test-Path -LiteralPath $Marker)) {
+      Write-Log "update helper handled relaunch"
+      exit 0
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  $launch = Join-Path $Target $Exe
+  Write-Log "update helper did not relaunch; fallback launching $launch"
+  try {
+    Start-Process -FilePath $launch -WorkingDirectory $Target -ErrorAction Stop
+    Write-Log "fallback launched $launch"
+    Remove-Item -LiteralPath $Marker -Force
+  } catch {
+    Write-Log "fallback Start-Process failed: $_"
+    try {
+      & cmd.exe /c ('start "" /D "' + $Target + '" "' + $launch + '"')
+      Write-Log "fallback launched via cmd"
+      Remove-Item -LiteralPath $Marker -Force
+    } catch {
+      Write-Log "fallback cmd launch failed: $_"
     }
   }
+} catch {
+  Write-Log "relaunch watchdog failed: $_"
 }
-$shouldRelaunch = Test-Path -LiteralPath $Marker
-if ($shouldRelaunch) {
-  Remove-Item -LiteralPath $Marker -Force
-  Start-Process -FilePath (Join-Path $dst $Exe)
-}
-Remove-Item -LiteralPath $src -Recurse -Force
 ''';
+
 }
