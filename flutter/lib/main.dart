@@ -52,6 +52,7 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
   String? _updateMessage;
   UpdateResult? _pendingUpdate;
   bool _checkingUpdate = false;
+  bool _restartingUpdate = false;
 
   @override
   void initState() {
@@ -148,10 +149,14 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
   }
 
   Future<void> _restartForUpdate() async {
+    final update = _pendingUpdate;
+    if (update == null || _restartingUpdate) return;
+    setState(() => _restartingUpdate = true);
     try {
-      await UpdateManager.restartAndApply();
+      await UpdateManager.restartAndApply(update);
     } catch (error) {
       if (!mounted) return;
+      setState(() => _restartingUpdate = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Update restart failed: $error')));
     }
   }
@@ -167,7 +172,10 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
             const SizedBox(width: 10),
             Expanded(child: Text(_updateMessage ?? '')),
             if (_pendingUpdate != null)
-              FilledButton(onPressed: _restartForUpdate, child: const Text('Restart & update')),
+              FilledButton(
+                onPressed: _restartingUpdate ? null : _restartForUpdate,
+                child: Text(_restartingUpdate ? 'Restarting…' : 'Restart & update'),
+              ),
           ],
         ),
       ),

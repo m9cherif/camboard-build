@@ -45,8 +45,14 @@ class UpdateResult {
   final int changedFiles;
   final int totalBytes;
   final String version;
+  final String stagingPath;
 
-  const UpdateResult({required this.changedFiles, required this.totalBytes, required this.version});
+  const UpdateResult({
+    required this.changedFiles,
+    required this.totalBytes,
+    required this.version,
+    required this.stagingPath,
+  });
 }
 
 class UpdateManager {
@@ -63,6 +69,10 @@ class UpdateManager {
 
       final exePath = Platform.resolvedExecutable;
       final appDir = Directory(p.dirname(exePath));
+      try {
+        final staleMarker = File(p.join(appDir.path, _markerName));
+        if (await staleMarker.exists()) await staleMarker.delete();
+      } catch (_) {}
       final changed = <UpdateFile>[];
       for (final file in manifest.files) {
         final localPath = _safeLocalPath(appDir.path, file.path);
@@ -108,30 +118,12 @@ class UpdateManager {
           client.close();
         }
 
-        final script = File(p.join(Directory.systemTemp.path, 'camboard-apply-${pid}.ps1'));
-        await script.writeAsString(_applyScript, flush: true);
-        final marker = p.join(appDir.path, _markerName);
-        final args = <String>[
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-File',
-          script.path,
-          pid.toString(),
-          staging.path,
-          appDir.path,
-          p.basename(exePath),
-          marker,
-        ];
-        await Process.start(
-          _powershellPath,
-          args,
-          mode: ProcessStartMode.detached,
-          workingDirectory: appDir.path,
+        return UpdateResult(
+          changedFiles: changed.length,
+          totalBytes: downloadedBytes,
+          version: manifest.version,
+          stagingPath: staging.path,
         );
-        return UpdateResult(changedFiles: changed.length, totalBytes: downloadedBytes, version: manifest.version);
       } catch (_) {
         try { await staging.delete(recursive: true); } catch (_) {}
         rethrow;
@@ -141,20 +133,31 @@ class UpdateManager {
     }
   }
 
-  static Future<void> restartAndApply() async {
+  static Future<void> restartAndApply(UpdateResult update) async {
     if (!Platform.isWindows) return;
     final appDir = Directory(p.dirname(Platform.resolvedExecutable));
-    final marker = p.join(appDir.path, _markerName);
-    await File(marker).writeAsString('restart', flush: true);
+    final staging = Directory(update.stagingPath);
+    if (!await staging.exists()) {
+      throw StateError('The downloaded update files are no longer available. Please try again.');
+    }
 
-    var helperStarted = false;
+    final tempDir = Directory.systemTemp.path;
+    final readyFile = File(p.join(tempDir, 'camboard-ready-$pid.flag'));
+    final script = File(p.join(tempDir, 'camboard-apply-$pid.ps1'));
     try {
-      final script = File(p.join(Directory.systemTemp.path, 'camboard-relaunch-${pid}.ps1'));
-      await script.writeAsString(_relaunchScript, flush: true);
-      await Process.start(
+      if (await readyFile.exists()) await readyFile.delete();
+      await script.writeAsString(_applyScript, flush: true);
+    } catch (error) {
+      throw StateError('Could not prepare the update helper: $error');
+    }
+
+    final Process helper;
+    try {
+      helper = await Process.start(
         _powershellPath,
         <String>[
           '-NoProfile',
+          '-NonInteractive',
           '-ExecutionPolicy',
           'Bypass',
           '-WindowStyle',
@@ -162,20 +165,35 @@ class UpdateManager {
           '-File',
           script.path,
           pid.toString(),
+          staging.path,
           appDir.path,
           p.basename(Platform.resolvedExecutable),
-          marker,
+          readyFile.path,
         ],
         mode: ProcessStartMode.detached,
         workingDirectory: appDir.path,
       );
-      helperStarted = true;
-    } catch (_) {}
-
-    if (!helperStarted) {
-      throw StateError('Could not start the update helper. CamBoard was not closed.');
+    } catch (error) {
+      throw StateError('Could not start the update helper: $error');
     }
 
+    var helperReady = false;
+    for (var i = 0; i < 80; i++) {
+      if (await readyFile.exists()) {
+        helperReady = true;
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!helperReady) {
+      try { helper.kill(); } catch (_) {}
+      try { if (await readyFile.exists()) await readyFile.delete(); } catch (_) {}
+      throw StateError(
+        'The update helper did not start. CamBoard was not closed. '
+        'See ${p.join(tempDir, 'camboard-update.log')} for details.',
+      );
+    }
+    try { await readyFile.delete(); } catch (_) {}
     exit(0);
   }
 
@@ -199,104 +217,127 @@ param(
   [string]$Source,
   [string]$Target,
   [string]$Exe,
-  [string]$Marker
+  [string]$Ready
 )
 $log = Join-Path $env:TEMP 'camboard-update.log'
 function Write-Log([string]$Message) {
   try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) } catch {}
 }
+function Launch-App([string]$Path, [string]$Dir) {
+  try {
+    $process = Start-Process -FilePath $Path -WorkingDirectory $Dir -PassThru -ErrorAction Stop
+    Write-Log "launched $Path (pid $($process.Id))"
+    return $true
+  } catch {
+    Write-Log "Start-Process failed for $Path : $_"
+  }
+  try {
+    $explorer = Join-Path $env:SystemRoot 'explorer.exe'
+    Start-Process -FilePath $explorer -ArgumentList ('"' + $Path + '"') -ErrorAction Stop
+    Write-Log "launched $Path via explorer"
+    return $true
+  } catch {
+    Write-Log "explorer launch failed: $_"
+  }
+  try {
+    $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    & $cmd /d /s /c ('start "" /D "' + $Dir + '" "' + $Path + '"') | Out-Null
+    Write-Log "launched $Path via cmd"
+    return $true
+  } catch {
+    Write-Log "cmd launch failed: $_"
+  }
+  return $false
+}
 Write-Log "update helper started for pid $WaitPid"
+$ErrorActionPreference = 'Stop'
 try {
-  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+  Set-Content -LiteralPath $Ready -Value 'ready' -Force
+} catch {
+  Write-Log "could not signal readiness: $_"
+  exit 1
+}
+$dst = $Target
+$launch = Join-Path $dst $Exe
+$backupRoot = $null
+$applied = @()
+try {
+  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }
   Write-Log "app exited; applying update"
-  Start-Sleep -Milliseconds 800
+  Start-Sleep -Milliseconds 900
   $src = (Resolve-Path -LiteralPath $Source).Path
   $dst = (Resolve-Path -LiteralPath $Target).Path
-  $files = Get-ChildItem -LiteralPath $src -Recurse -File
+  $launch = Join-Path $dst $Exe
+  $backupRoot = Join-Path $dst ('.camboard-backup-' + $WaitPid + '-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+  New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+  $files = @(Get-ChildItem -LiteralPath $src -Recurse -File)
   foreach ($file in $files) {
     $rel = $file.FullName.Substring($src.Length).TrimStart('\')
     $dest = Join-Path $dst $rel
     $parent = Split-Path -LiteralPath $dest -Parent
     if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $pending = Join-Path $parent ('.' + (Split-Path -LiteralPath $dest -Leaf) + '.camboard-new')
+    $backup = Join-Path $backupRoot $rel
+    $backupParent = Split-Path -LiteralPath $backup -Parent
+    if (-not (Test-Path -LiteralPath $backupParent)) { New-Item -ItemType Directory -Force -Path $backupParent | Out-Null }
     $copied = $false
-    for ($i = 0; $i -lt 60; $i++) {
+    $lastError = $null
+    for ($i = 0; $i -lt 120; $i++) {
       try {
-        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $file.FullName -Destination $pending -Force
+        if (Test-Path -LiteralPath $dest) {
+          [System.IO.File]::Replace($pending, $dest, $backup)
+        } else {
+          [System.IO.File]::Move($pending, $dest)
+        }
         $copied = $true
         break
       } catch {
+        $lastError = $_
+        try { if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue } } catch {}
         Start-Sleep -Milliseconds 300
       }
     }
-    if ($copied) { Write-Log "copied $rel" } else { Write-Log "FAILED to copy $rel" }
-  }
-  $shouldRelaunch = Test-Path -LiteralPath $Marker
-  if ($shouldRelaunch) {
-    $launch = Join-Path $dst $Exe
-    Write-Log "launching $launch"
-    try {
-      Start-Process -FilePath $launch -WorkingDirectory $dst -ErrorAction Stop
-      Write-Log "launched $launch"
-      Remove-Item -LiteralPath $Marker -Force
-    } catch {
-      Write-Log "Start-Process failed: $_"
-      try {
-        & cmd.exe /c ('start "" /D "' + $dst + '" "' + $launch + '"')
-        Write-Log "launched via cmd"
-        Remove-Item -LiteralPath $Marker -Force
-      } catch {
-        Write-Log "cmd launch failed: $_"
-      }
+    if (-not $copied) {
+      throw "Could not replace $rel after retries: $lastError"
     }
-  } else {
-    Write-Log "no restart marker; update will apply on next launch"
+    $applied += @{ Dest = $dest; Backup = $backup; Existed = (Test-Path -LiteralPath $backup) }
+    Write-Log "updated $rel"
+  }
+  if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) {
+    Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Write-Log "update applied; launching $launch"
+  if (-not (Launch-App $launch $dst)) {
+    Write-Log "all launch methods failed"
   }
 } catch {
   Write-Log "update helper failed: $_"
+  if ($applied.Count -gt 0) {
+    Write-Log "rolling back $($applied.Count) file(s)"
+    for ($i = $applied.Count - 1; $i -ge 0; $i--) {
+      $entry = $applied[$i]
+      try {
+        if ($entry.Existed -and (Test-Path -LiteralPath $entry.Backup)) {
+          Copy-Item -LiteralPath $entry.Backup -Destination $entry.Dest -Force
+        } elseif (-not $entry.Existed -and (Test-Path -LiteralPath $entry.Dest)) {
+          Remove-Item -LiteralPath $entry.Dest -Force
+        }
+      } catch {
+        Write-Log "rollback failed for $($entry.Dest): $_"
+      }
+    }
+  }
+  if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) {
+    try { Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  Write-Log "relaunching existing app after failed update: $launch"
+  if (-not (Launch-App $launch $dst)) {
+    Write-Log "fallback launch failed"
+  }
 } finally {
-  try { Remove-Item -LiteralPath $Source -Recurse -Force } catch {}
-}
-''';
-
-  static const String _relaunchScript = r'''
-param(
-  [int]$WaitPid,
-  [string]$Target,
-  [string]$Exe,
-  [string]$Marker
-)
-$log = Join-Path $env:TEMP 'camboard-update.log'
-function Write-Log([string]$Message) {
-  try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) } catch {}
-}
-Write-Log "relaunch watchdog started for pid $WaitPid"
-try {
-  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
-  for ($i = 0; $i -lt 120; $i++) {
-    if (-not (Test-Path -LiteralPath $Marker)) {
-      Write-Log "update helper handled relaunch"
-      exit 0
-    }
-    Start-Sleep -Milliseconds 500
-  }
-  $launch = Join-Path $Target $Exe
-  Write-Log "update helper did not relaunch; fallback launching $launch"
-  try {
-    Start-Process -FilePath $launch -WorkingDirectory $Target -ErrorAction Stop
-    Write-Log "fallback launched $launch"
-    Remove-Item -LiteralPath $Marker -Force
-  } catch {
-    Write-Log "fallback Start-Process failed: $_"
-    try {
-      & cmd.exe /c ('start "" /D "' + $Target + '" "' + $launch + '"')
-      Write-Log "fallback launched via cmd"
-      Remove-Item -LiteralPath $Marker -Force
-    } catch {
-      Write-Log "fallback cmd launch failed: $_"
-    }
-  }
-} catch {
-  Write-Log "relaunch watchdog failed: $_"
+  try { if (Test-Path -LiteralPath $Source) { Remove-Item -LiteralPath $Source -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
+  try { if (Test-Path -LiteralPath $Ready) { Remove-Item -LiteralPath $Ready -Force -ErrorAction SilentlyContinue } } catch {}
 }
 ''';
 
