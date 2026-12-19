@@ -143,10 +143,17 @@ class UpdateManager {
 
     final tempDir = Directory.systemTemp.path;
     final readyFile = File(p.join(tempDir, 'camboard-ready-$pid.flag'));
-    final script = File(p.join(tempDir, 'camboard-apply-$pid.ps1'));
+    final script = File(p.join(tempDir, 'camboard-apply-$pid.cmd'));
+    final logFile = File(p.join(tempDir, 'camboard-update.log'));
     try {
       if (await readyFile.exists()) await readyFile.delete();
-      await script.writeAsString(_applyScript, flush: true);
+      final scriptText = _applyScript.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
+      await script.writeAsString(scriptText, flush: true);
+      await logFile.writeAsString(
+        '${DateTime.now().toIso8601String()} app preparing update helper for pid $pid\n',
+        mode: FileMode.append,
+        flush: true,
+      );
     } catch (error) {
       throw StateError('Could not prepare the update helper: $error');
     }
@@ -154,31 +161,31 @@ class UpdateManager {
     final Process helper;
     try {
       helper = await Process.start(
-        _powershellPath,
-        <String>[
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-File',
-          script.path,
-          pid.toString(),
-          staging.path,
-          appDir.path,
-          p.basename(Platform.resolvedExecutable),
-          readyFile.path,
-        ],
+        _cmdPath,
+        <String>['/d', '/c', 'call', script.path],
         mode: ProcessStartMode.detached,
         workingDirectory: appDir.path,
+        environment: <String, String>{
+          'CBOARD_PID': pid.toString(),
+          'CBOARD_SOURCE': staging.path,
+          'CBOARD_TARGET': appDir.path,
+          'CBOARD_EXE': p.basename(Platform.resolvedExecutable),
+          'CBOARD_READY': readyFile.path,
+        },
       );
     } catch (error) {
+      try {
+        await logFile.writeAsString(
+          '${DateTime.now().toIso8601String()} could not start update helper: $error\n',
+          mode: FileMode.append,
+          flush: true,
+        );
+      } catch (_) {}
       throw StateError('Could not start the update helper: $error');
     }
 
     var helperReady = false;
-    for (var i = 0; i < 80; i++) {
+    for (var i = 0; i < 300; i++) {
       if (await readyFile.exists()) {
         helperReady = true;
         break;
@@ -190,16 +197,16 @@ class UpdateManager {
       try { if (await readyFile.exists()) await readyFile.delete(); } catch (_) {}
       throw StateError(
         'The update helper did not start. CamBoard was not closed. '
-        'See ${p.join(tempDir, 'camboard-update.log')} for details.',
+        'See ${logFile.path} for details.',
       );
     }
     try { await readyFile.delete(); } catch (_) {}
     exit(0);
   }
 
-  static String get _powershellPath {
+  static String get _cmdPath {
     final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    return p.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return p.join(root, 'System32', 'cmd.exe');
   }
 
   static String _safeLocalPath(String root, String relative) {
@@ -212,133 +219,83 @@ class UpdateManager {
   }
 
   static const String _applyScript = r'''
-param(
-  [int]$WaitPid,
-  [string]$Source,
-  [string]$Target,
-  [string]$Exe,
-  [string]$Ready
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "LOG=%TEMP%\camboard-update.log"
+call :log "update helper started for pid %CBOARD_PID%"
+> "%CBOARD_READY%" echo ready
+if not exist "%CBOARD_READY%" (
+  call :log "could not signal readiness"
+  exit /b 1
 )
-$log = Join-Path $env:TEMP 'camboard-update.log'
-function Write-Log([string]$Message) {
-  try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) } catch {}
-}
-function Launch-App([string]$Path, [string]$Dir) {
-  try {
-    $process = Start-Process -FilePath $Path -WorkingDirectory $Dir -PassThru -ErrorAction Stop
-    Write-Log "launched $Path (pid $($process.Id))"
-    return $true
-  } catch {
-    Write-Log "Start-Process failed for $Path : $_"
-  }
-  try {
-    $explorer = Join-Path $env:SystemRoot 'explorer.exe'
-    Start-Process -FilePath $explorer -ArgumentList ('"' + $Path + '"') -ErrorAction Stop
-    Write-Log "launched $Path via explorer"
-    return $true
-  } catch {
-    Write-Log "explorer launch failed: $_"
-  }
-  try {
-    $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
-    & $cmd /d /s /c ('start "" /D "' + $Dir + '" "' + $Path + '"') | Out-Null
-    Write-Log "launched $Path via cmd"
-    return $true
-  } catch {
-    Write-Log "cmd launch failed: $_"
-  }
-  return $false
-}
-Write-Log "update helper started for pid $WaitPid"
-$ErrorActionPreference = 'Stop'
-try {
-  Set-Content -LiteralPath $Ready -Value 'ready' -Force
-} catch {
-  Write-Log "could not signal readiness: $_"
-  exit 1
-}
-$dst = $Target
-$launch = Join-Path $dst $Exe
-$backupRoot = $null
-$applied = @()
-try {
-  while (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }
-  Write-Log "app exited; applying update"
-  Start-Sleep -Milliseconds 900
-  $src = (Resolve-Path -LiteralPath $Source).Path
-  $dst = (Resolve-Path -LiteralPath $Target).Path
-  $launch = Join-Path $dst $Exe
-  $backupRoot = Join-Path $dst ('.camboard-backup-' + $WaitPid + '-' + (Get-Date -Format 'yyyyMMddHHmmss'))
-  New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
-  $files = @(Get-ChildItem -LiteralPath $src -Recurse -File)
-  foreach ($file in $files) {
-    $rel = $file.FullName.Substring($src.Length).TrimStart('\')
-    $dest = Join-Path $dst $rel
-    $parent = Split-Path -LiteralPath $dest -Parent
-    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-    $pending = Join-Path $parent ('.' + (Split-Path -LiteralPath $dest -Leaf) + '.camboard-new')
-    $backup = Join-Path $backupRoot $rel
-    $backupParent = Split-Path -LiteralPath $backup -Parent
-    if (-not (Test-Path -LiteralPath $backupParent)) { New-Item -ItemType Directory -Force -Path $backupParent | Out-Null }
-    $copied = $false
-    $lastError = $null
-    for ($i = 0; $i -lt 120; $i++) {
-      try {
-        Copy-Item -LiteralPath $file.FullName -Destination $pending -Force
-        if (Test-Path -LiteralPath $dest) {
-          [System.IO.File]::Replace($pending, $dest, $backup)
-        } else {
-          [System.IO.File]::Move($pending, $dest)
-        }
-        $copied = $true
-        break
-      } catch {
-        $lastError = $_
-        try { if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue } } catch {}
-        Start-Sleep -Milliseconds 300
-      }
-    }
-    if (-not $copied) {
-      throw "Could not replace $rel after retries: $lastError"
-    }
-    $applied += @{ Dest = $dest; Backup = $backup; Existed = (Test-Path -LiteralPath $backup) }
-    Write-Log "updated $rel"
-  }
-  if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) {
-    Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  Write-Log "update applied; launching $launch"
-  if (-not (Launch-App $launch $dst)) {
-    Write-Log "all launch methods failed"
-  }
-} catch {
-  Write-Log "update helper failed: $_"
-  if ($applied.Count -gt 0) {
-    Write-Log "rolling back $($applied.Count) file(s)"
-    for ($i = $applied.Count - 1; $i -ge 0; $i--) {
-      $entry = $applied[$i]
-      try {
-        if ($entry.Existed -and (Test-Path -LiteralPath $entry.Backup)) {
-          Copy-Item -LiteralPath $entry.Backup -Destination $entry.Dest -Force
-        } elseif (-not $entry.Existed -and (Test-Path -LiteralPath $entry.Dest)) {
-          Remove-Item -LiteralPath $entry.Dest -Force
-        }
-      } catch {
-        Write-Log "rollback failed for $($entry.Dest): $_"
-      }
-    }
-  }
-  if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) {
-    try { Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-  }
-  Write-Log "relaunching existing app after failed update: $launch"
-  if (-not (Launch-App $launch $dst)) {
-    Write-Log "fallback launch failed"
-  }
-} finally {
-  try { if (Test-Path -LiteralPath $Source) { Remove-Item -LiteralPath $Source -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
-  try { if (Test-Path -LiteralPath $Ready) { Remove-Item -LiteralPath $Ready -Force -ErrorAction SilentlyContinue } } catch {}
-}
+set "SRC=%CBOARD_SOURCE%"
+set "DST=%CBOARD_TARGET%"
+set "EXE=%CBOARD_EXE%"
+set "BACKUP=%TEMP%\camboard-backup-%CBOARD_PID%-%RANDOM%%RANDOM%"
+set "LAUNCH=%DST%\%EXE%"
+
+:wait
+"%SystemRoot%\System32\tasklist.exe" /FI "PID eq %CBOARD_PID%" /NH 2>nul | "%SystemRoot%\System32\findstr.exe" /R /C:" %CBOARD_PID% " >nul
+if not errorlevel 1 (
+  "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
+  goto wait
+)
+call :log "app exited; applying update"
+"%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
+
+if not exist "%BACKUP%" mkdir "%BACKUP%"
+"%SystemRoot%\System32\robocopy.exe" "%DST%" "%BACKUP%" /E /COPY:DAT /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+set "RC=%ERRORLEVEL%"
+if %RC% GEQ 8 goto backup_failed
+
+"%SystemRoot%\System32\robocopy.exe" "%SRC%" "%DST%" /E /COPY:DAT /IS /R:120 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+set "RC=%ERRORLEVEL%"
+if %RC% GEQ 8 goto apply_failed
+call :log "update applied; launching app"
+call :launch
+call :cleanup
+exit /b 0
+
+:backup_failed
+call :log "backup failed; update not applied"
+goto relaunch
+
+:apply_failed
+call :log "update failed; rolling back"
+"%SystemRoot%\System32\robocopy.exe" "%BACKUP%" "%DST%" /E /COPY:DAT /IS /R:120 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+set "RC=%ERRORLEVEL%"
+if %RC% GEQ 8 call :log "rollback failed"
+
+:relaunch
+call :log "relaunching existing app"
+call :launch
+call :cleanup
+exit /b 0
+
+:launch
+if not exist "%LAUNCH%" (
+  call :log "launch target missing"
+  exit /b 1
+)
+start "" /D "%DST%" "%LAUNCH%"
+if not errorlevel 1 (
+  call :log "launched app"
+  exit /b 0
+)
+call :log "start failed; trying explorer"
+"%SystemRoot%\explorer.exe" "%LAUNCH%"
+call :log "requested explorer launch"
+exit /b 0
+
+:cleanup
+if exist "%SRC%" rmdir /s /q "%SRC%" >nul 2>&1
+if exist "%BACKUP%" rmdir /s /q "%BACKUP%" >nul 2>&1
+if exist "%CBOARD_READY%" del /f /q "%CBOARD_READY%" >nul 2>&1
+exit /b 0
+
+:log
+>>"%LOG%" echo %DATE% %TIME% %~1
+exit /b 0
 ''';
 
 }
