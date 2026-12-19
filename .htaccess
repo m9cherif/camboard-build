@@ -1,0 +1,7 @@
+DirectoryIndex index.html
+<IfModule mod_headers.c>
+  Header set Service-Worker-Allowed "/"
+  Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0" "expr=%{REQUEST_URI} =~ m#^/(index\.html)?$#"
+  Header set Cache-Control "no-cache, must-revalidate" "expr=%{REQUEST_URI} =~ m#^/web/(js/.*\.js|styles\.css|sw\.js)$#"
+</IfModule>
+AddType application/manifest+json .webmanifest

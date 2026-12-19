@@ -96,7 +96,18 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
       await _webview.addScriptToExecuteOnDocumentCreated(_desktopBridgeScript);
       await _webview.setBackgroundColor(Colors.white);
       await _webview.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
-      await _webview.loadUrl(_siteUrl);
+      try {
+        await _webview.clearCache();
+      } catch (_) {}
+      try {
+        await _webview.setCacheDisabled(true);
+      } catch (_) {}
+      final launchUrl = Uri.parse(_siteUrl).replace(
+        queryParameters: <String, String>{
+          'launch': DateTime.now().millisecondsSinceEpoch.toString(),
+        },
+      );
+      await _webview.loadUrl(launchUrl.toString());
       if (mounted) setState(() => _ready = true);
     } on PlatformException catch (error) {
       if (mounted) {
