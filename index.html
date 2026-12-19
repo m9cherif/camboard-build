@@ -7,7 +7,7 @@
   <meta name="description" content="CamBoard turns any projector or screen into an interactive board using AI board detection and precise marker tracking." />
   <link rel="manifest" href="/web/manifest.webmanifest" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/web/styles.css?v=0.4.19" />
+  <link rel="stylesheet" href="/web/styles.css?v=0.4.20" />
   <link rel="preload" href="/web/models/hand_landmarker.task" as="fetch" />
   <link rel="preload" href="/web/vendor/mediapipe/wasm/vision_wasm_internal.wasm" as="fetch" />
   <link rel="modulepreload" href="/web/vendor/mediapipe/vision_bundle.mjs" />
@@ -15,6 +15,24 @@
 </head>
 <body>
   <a class="skip-link" href="#boardPanel">Skip to board</a>
+  <aside class="side-toolbar" id="sideToolbar" aria-label="Always-visible board toolbar">
+    <span class="toolbar-label">MODE</span>
+    <div class="toolbar-group" role="tablist" aria-label="Interaction mode">
+      <button class="mode active" data-mode="track" role="tab" title="Track mode (1)">Track</button>
+      <button class="mode" data-mode="draw" role="tab" title="Draw mode (2)">Draw</button>
+      <button class="mode" data-mode="erase" role="tab" title="Erase mode (3)">Erase</button>
+      <button class="mode" data-mode="click" role="tab" title="Click mode (4)">Click</button>
+      <button class="mode" data-mode="scroll" role="tab" title="Scroll mode (5)">Scroll</button>
+    </div>
+    <span class="toolbar-sep" aria-hidden="true"></span>
+    <span class="toolbar-label">BOARD</span>
+    <div class="toolbar-group">
+      <button class="toolbar-action" data-toolbar-action="undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button class="toolbar-action" data-toolbar-action="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+      <button class="toolbar-action" data-toolbar-action="clear" title="Clear ink">Clear</button>
+      <button class="toolbar-action" data-toolbar-action="save" title="Save board as PNG">Save PNG</button>
+    </div>
+  </aside>
   <main class="shell">
     <header class="topbar">
       <div class="brand">
@@ -174,13 +192,6 @@
             <span class="eyebrow">PROJECTED SURFACE</span>
             <h2 id="modeTitle">Track mode</h2>
           </div>
-          <div class="mode-pills" id="modeBar" role="tablist">
-            <button class="mode active" data-mode="track">Track</button>
-            <button class="mode" data-mode="draw">Draw</button>
-            <button class="mode" data-mode="erase">Erase</button>
-            <button class="mode" data-mode="click">Click</button>
-            <button class="mode" data-mode="scroll">Scroll</button>
-          </div>
         </div>
 
         <div class="tool-strip">
@@ -264,7 +275,7 @@
             <li>Start the camera and mount it so the whole board is visible.</li>
             <li>Press <b>Detect board</b> for AI corner detection, or <b>Calibrate</b> to tap four corners.</li>
             <li>Click <b>Learn color from camera</b> while pointing your pen at the preview.</li>
-            <li>Pick Track, Draw, Erase, Click or Scroll.</li>
+            <li>Pick Track, Draw, Erase, Click or Scroll from the left toolbar (keys <kbd>1</kbd>–<kbd>5</kbd>).</li>
           </ol>
           <h4>Keyboard shortcuts</h4>
           <ul class="keys">
@@ -318,6 +329,6 @@
     </div>
   </div>
 
-  <script type="module" src="/web/js/main.js?v=0.4.19"></script>
+  <script type="module" src="/web/js/main.js?v=0.4.20"></script>
 </body>
 </html>

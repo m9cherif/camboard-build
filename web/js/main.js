@@ -1,19 +1,19 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js?v=0.4.19';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.19';
-import { Calibration } from './calibration.js?v=0.4.19';
-import { BoardDetector } from './detector.js?v=0.4.19';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.19';
-import { AIProviderManager } from './ai.js?v=0.4.19';
-import { DeviceController, BrowserDevice } from './control.js?v=0.4.19';
-import { GestureEngine } from './gestures.js?v=0.4.19';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.19';
-import { clamp, dist, polygonArea } from './geometry.js?v=0.4.19';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.19';
-import { HandTracker } from './hand_tracker.js?v=0.4.19';
-import { detectGesture } from './gesture_detector.js?v=0.4.19';
+} from './ui.js?v=0.4.20';
+import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.20';
+import { Calibration } from './calibration.js?v=0.4.20';
+import { BoardDetector } from './detector.js?v=0.4.20';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.20';
+import { AIProviderManager } from './ai.js?v=0.4.20';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.20';
+import { GestureEngine } from './gestures.js?v=0.4.20';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.20';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.20';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.20';
+import { HandTracker } from './hand_tracker.js?v=0.4.20';
+import { detectGesture } from './gesture_detector.js?v=0.4.20';
 
 const state = {
   settings: loadSettings(),
@@ -714,7 +714,7 @@ function moveCrosshair(point) {
   cross.style.top = `${point.y * 100}%`;
   const ring = $('dwellRing');
   const progress = state.gestures.phase === 'hovering' ? state.gestures.progress : 0;
-  if (progress > 0 && ['click', 'scroll'].includes(settings().mode)) {
+  if (progress > 0 && ['track', 'click'].includes(settings().mode)) {
     ring.classList.add('show');
     ring.style.left = `${point.x * 100}%`;
     ring.style.top = `${point.y * 100}%`;
@@ -810,9 +810,9 @@ function createHandDetection(hand, proc, now) {
   };
 }
 
-function handleHandGestures(hand, point, now) {
+function handleHandGestures(hand, point, now, insideBoard = true) {
   const connected = state.control.connected;
-  const active = hand && connected && settings().livePointer && settings().mode === 'track' && !state.calibrating;
+  const active = hand && connected && settings().livePointer && settings().mode === 'track' && !state.calibrating && insideBoard;
   if (!active) {
     resetVirtualGestures(connected);
     return;
@@ -941,7 +941,6 @@ function processFrame(now) {
   raw.x = clamp(raw.x, 0, 1);
   raw.y = clamp(raw.y, 0, 1);
   state.lastRawPoint = raw;
-  state.gestures.update(raw, now);
 
   let boardPoint = { x: raw.x, y: raw.y, calibrated: false };
   if (state.calibration.homography) boardPoint = state.calibration.project(raw);
@@ -949,6 +948,9 @@ function processFrame(now) {
   const pointerPoint = { x: clamp(boardPoint.x, 0, 1), y: clamp(boardPoint.y, 0, 1) };
   if (settings().snap) boardPoint = snapPoint(boardPoint, settings().gridSize || 0.05);
   state.lastBoardPoint = boardPoint;
+  const insideBoard = isOnBoardSurface(raw) && isInsideBoard(boardPoint);
+  const gesturePoint = insideBoard && !state.calibrating && state.gestures.enabled ? pointerPoint : null;
+  state.gestures.update(gesturePoint, now);
 
   if (settings().mode === 'draw' && $('toolSelect')?.value === 'laser') {
     state.laser.push({ x: boardPoint.x, y: boardPoint.y, t: now });
@@ -964,7 +966,7 @@ function processFrame(now) {
   } else {
     state.lastPointerSentAt = 0;
   }
-  handleHandGestures(useMediaPipe ? hand : null, pointerPoint, now);
+  handleHandGestures(useMediaPipe ? hand : null, pointerPoint, now, insideBoard);
   handleMode(boardPoint, dt, canDraw);
   updateReadouts(boardPoint, detection);
   updateHud();
@@ -993,8 +995,13 @@ function handleMode(point, dt, canDraw = true) {
 }
 
 function isInsideBoard(point) {
-  if (!state.calibration.corners) return point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1;
-  return state.calibration.isInsideBoard(point, 0.01);
+  const eps = 1e-6;
+  return point.x >= -eps && point.x <= 1 + eps && point.y >= -eps && point.y <= 1 + eps;
+}
+
+function isOnBoardSurface(raw) {
+  if (!state.calibration.corners) return true;
+  return state.calibration.isInsideBoard(raw);
 }
 
 function appendStroke(point) {
@@ -1216,6 +1223,7 @@ function onControlEvent(type, point) {
     toast('Connect the device bridge to control the pointer', 'warning');
     return;
   }
+  if ((type === 'click' || type === 'rightclick') && !isInsideBoard(target)) return;
   if (type === 'click') {
     state.control.move(target.x, target.y);
     setTimeout(() => state.control.click('left').catch(() => {}), 40);
@@ -1889,7 +1897,8 @@ function setMode(mode) {
   state.settings.mode = mode;
   persistSettings();
   resetVirtualGestures(true);
-  state.gestures.enabled = mode === 'click' || mode === 'scroll';
+  state.gestures.enabled = ['track', 'click', 'scroll'].includes(mode);
+  state.gestures.reset();
   state.gestures.setPhase(mode === 'scroll' ? 'scroll' : 'idle');
   $$('.mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
   setText('modeTitle', `${mode[0].toUpperCase()}${mode.slice(1)} mode`);
@@ -1958,6 +1967,10 @@ function bindControls() {
     applyTargetPreset(event.target.value);
   });
   $$('.mode').forEach((button) => button.addEventListener('click', () => setMode(button.dataset.mode)));
+  const toolbarActions = { undo: 'btnUndo', redo: 'btnRedo', clear: 'btnClear', save: 'btnSavePng' };
+  $$('[data-toolbar-action]').forEach((button) => button.addEventListener('click', () => {
+    $(toolbarActions[button.dataset.toolbarAction])?.click();
+  }));
   $('btnUndo').addEventListener('click', undo);
   $('btnRedo').addEventListener('click', redo);
   $('btnClear').addEventListener('click', () => {

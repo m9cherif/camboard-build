@@ -1,4 +1,4 @@
-import { orderQuad, clamp, quadQuality, polygonArea } from './geometry.js?v=0.4.19';
+import { orderQuad, clamp, quadQuality, polygonArea } from './geometry.js?v=0.4.20';
 
 const QUAD_PROMPT = (w, h) => `You are a precise computer-vision assistant. The image is a camera view of a projector screen or whiteboard.
 Locate the four outermost corners of the board surface (not the room, walls or table).
