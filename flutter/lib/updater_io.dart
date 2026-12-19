@@ -144,11 +144,16 @@ class UpdateManager {
     final tempDir = Directory.systemTemp.path;
     final readyFile = File(p.join(tempDir, 'camboard-ready-$pid.flag'));
     final script = File(p.join(tempDir, 'camboard-apply-$pid.cmd'));
+    final launcher = File(p.join(tempDir, 'camboard-launch-$pid.vbs'));
     final logFile = File(p.join(tempDir, 'camboard-update.log'));
     try {
       if (await readyFile.exists()) await readyFile.delete();
       final scriptText = _applyScript.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
       await script.writeAsString(scriptText, flush: true);
+      await launcher.writeAsString(
+        'CreateObject("WScript.Shell").Run "cmd.exe /d /c call " & Chr(34) & WScript.Arguments(0) & Chr(34), 0, False\r\n',
+        flush: true,
+      );
       await logFile.writeAsString(
         '${DateTime.now().toIso8601String()} app preparing update helper for pid $pid\n',
         mode: FileMode.append,
@@ -161,8 +166,8 @@ class UpdateManager {
     final Process helper;
     try {
       helper = await Process.start(
-        _cmdPath,
-        <String>['/d', '/c', 'call', script.path],
+        _wscriptPath,
+        <String>['//B', '//Nologo', launcher.path, script.path],
         mode: ProcessStartMode.detached,
         workingDirectory: appDir.path,
         environment: <String, String>{
@@ -195,18 +200,20 @@ class UpdateManager {
     if (!helperReady) {
       try { helper.kill(); } catch (_) {}
       try { if (await readyFile.exists()) await readyFile.delete(); } catch (_) {}
+      try { await launcher.delete(); } catch (_) {}
       throw StateError(
         'The update helper did not start. CamBoard was not closed. '
         'See ${logFile.path} for details.',
       );
     }
     try { await readyFile.delete(); } catch (_) {}
+    try { await launcher.delete(); } catch (_) {}
     exit(0);
   }
 
-  static String get _cmdPath {
+  static String get _wscriptPath {
     final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    return p.join(root, 'System32', 'cmd.exe');
+    return p.join(root, 'System32', 'wscript.exe');
   }
 
   static String _safeLocalPath(String root, String relative) {
@@ -233,13 +240,19 @@ set "DST=%CBOARD_TARGET%"
 set "EXE=%CBOARD_EXE%"
 set "BACKUP=%TEMP%\camboard-backup-%CBOARD_PID%-%RANDOM%%RANDOM%"
 set "LAUNCH=%DST%\%EXE%"
+set "WAITED=0"
 
 :wait
-"%SystemRoot%\System32\tasklist.exe" /FI "PID eq %CBOARD_PID%" /NH 2>nul | "%SystemRoot%\System32\findstr.exe" /R /C:" %CBOARD_PID% " >nul
-if not errorlevel 1 (
-  "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
-  goto wait
+"%SystemRoot%\System32\tasklist.exe" /FI "PID eq %CBOARD_PID%" /NH 2>nul | "%SystemRoot%\System32\findstr.exe" /C:"%CBOARD_PID%" >nul
+if errorlevel 1 goto app_exited
+set /a WAITED+=1
+if %WAITED% GEQ 60 (
+  call :log "timed out waiting for app to exit"
+  exit /b 1
 )
+"%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
+goto wait
+:app_exited
 call :log "app exited; applying update"
 "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul
 
