@@ -1,19 +1,19 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js?v=0.4.18';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.18';
-import { Calibration } from './calibration.js?v=0.4.18';
-import { BoardDetector } from './detector.js?v=0.4.18';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.18';
-import { AIProviderManager } from './ai.js?v=0.4.18';
-import { DeviceController, BrowserDevice } from './control.js?v=0.4.18';
-import { GestureEngine } from './gestures.js?v=0.4.18';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.18';
-import { clamp, dist, polygonArea } from './geometry.js?v=0.4.18';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.18';
-import { HandTracker } from './hand_tracker.js?v=0.4.18';
-import { detectGesture } from './gesture_detector.js?v=0.4.18';
+} from './ui.js?v=0.4.19';
+import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.19';
+import { Calibration } from './calibration.js?v=0.4.19';
+import { BoardDetector } from './detector.js?v=0.4.19';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.19';
+import { AIProviderManager } from './ai.js?v=0.4.19';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.19';
+import { GestureEngine } from './gestures.js?v=0.4.19';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.19';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.19';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.19';
+import { HandTracker } from './hand_tracker.js?v=0.4.19';
+import { detectGesture } from './gesture_detector.js?v=0.4.19';
 
 const state = {
   settings: loadSettings(),
@@ -1815,6 +1815,7 @@ function applySettingsToUI() {
     ? 'Built-in Windows device control connects automatically — no bridge URL or pairing token is needed.'
     : 'Run python -m camboard --serve on the computer you want to control, then open http://127.0.0.1:8080/ on that same computer and copy the pairing token printed in its console.');
   $('bridgeManual').hidden = nativeControl;
+  $('windowsAppCard').hidden = nativeControl;
   $('controlUrl').disabled = nativeControl;
   $('controlToken').disabled = nativeControl;
   $('controlUrl').value = nativeControl ? '' : s.controlUrl;

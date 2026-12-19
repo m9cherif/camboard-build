@@ -1,4 +1,4 @@
-import { clamp, dist } from './geometry.js?v=0.4.18';
+import { clamp, dist } from './geometry.js?v=0.4.19';
 
 /** Low-latency adaptive smoother (Casiez et al., One Euro filter). */
 export class OneEuroFilter {
