@@ -1,19 +1,19 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js?v=0.4.17';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.17';
-import { Calibration } from './calibration.js?v=0.4.17';
-import { BoardDetector } from './detector.js?v=0.4.17';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.17';
-import { AIProviderManager } from './ai.js?v=0.4.17';
-import { DeviceController, BrowserDevice } from './control.js?v=0.4.17';
-import { GestureEngine } from './gestures.js?v=0.4.17';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.17';
-import { clamp, dist, polygonArea } from './geometry.js?v=0.4.17';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.17';
-import { HandTracker } from './hand_tracker.js?v=0.4.17';
-import { detectGesture } from './gesture_detector.js?v=0.4.17';
+} from './ui.js?v=0.4.18';
+import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.18';
+import { Calibration } from './calibration.js?v=0.4.18';
+import { BoardDetector } from './detector.js?v=0.4.18';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.18';
+import { AIProviderManager } from './ai.js?v=0.4.18';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.18';
+import { GestureEngine } from './gestures.js?v=0.4.18';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.18';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.18';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.18';
+import { HandTracker } from './hand_tracker.js?v=0.4.18';
+import { detectGesture } from './gesture_detector.js?v=0.4.18';
 
 const state = {
   settings: loadSettings(),
