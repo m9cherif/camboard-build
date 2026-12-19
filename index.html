@@ -122,17 +122,19 @@
         </section>
 
         <section class="card">
-          <div class="card-head"><h3>Device control bridge</h3><span id="controlState" class="chip">offline</span></div>
-          <p class="hint">In the Windows app, built-in device control starts automatically — no bridge or token needed. In a browser, run <code>python -m camboard --serve</code> on the computer you want to control, then open <code>http://127.0.0.1:8080/</code> on that same computer and copy the pairing token printed in its console.</p>
-          <label class="field"><span>Bridge WebSocket URL</span>
-            <input id="controlUrl" type="text" placeholder="ws://127.0.0.1:8765" />
-          </label>
-          <label class="field"><span>Pairing token</span>
-            <input id="controlToken" type="password" placeholder="token from the agent console" />
-          </label>
-          <div class="btn-row">
-            <button id="btnControlConnect" class="primary">Connect</button>
-            <button id="btnControlDisconnect">Disconnect</button>
+          <div class="card-head"><h3 id="controlHeading">Device control bridge</h3><span id="controlState" class="chip">offline</span></div>
+          <p id="controlHint" class="hint">In the Windows app, built-in device control starts automatically — no bridge or token needed. In a browser, run <code>python -m camboard --serve</code> on the computer you want to control, then open <code>http://127.0.0.1:8080/</code> on that same computer and copy the pairing token printed in its console.</p>
+          <div id="bridgeManual">
+            <label class="field"><span>Bridge WebSocket URL</span>
+              <input id="controlUrl" type="text" placeholder="ws://127.0.0.1:8765" />
+            </label>
+            <label class="field"><span>Pairing token</span>
+              <input id="controlToken" type="password" placeholder="token from the agent console" />
+            </label>
+            <div class="btn-row">
+              <button id="btnControlConnect" class="primary">Connect</button>
+              <button id="btnControlDisconnect">Disconnect</button>
+            </div>
           </div>
           <label class="check"><input id="livePointer" type="checkbox" checked /> Move system mouse with finger in real time</label>
           <div class="btn-grid">

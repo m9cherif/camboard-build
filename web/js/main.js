@@ -1810,9 +1810,14 @@ function applySettingsToUI() {
   $('resSelect').value = s.resolution;
   $('autoDetect').checked = s.autoDetect;
   const nativeControl = state.control.nativeAvailable;
+  setText('controlHeading', nativeControl ? 'Device control' : 'Device control bridge');
+  setText('controlHint', nativeControl
+    ? 'Built-in Windows device control connects automatically — no bridge URL or pairing token is needed.'
+    : 'Run python -m camboard --serve on the computer you want to control, then open http://127.0.0.1:8080/ on that same computer and copy the pairing token printed in its console.');
+  $('bridgeManual').hidden = nativeControl;
   $('controlUrl').disabled = nativeControl;
   $('controlToken').disabled = nativeControl;
-  $('controlUrl').value = nativeControl ? 'Built-in (managed by CamBoard)' : s.controlUrl;
+  $('controlUrl').value = nativeControl ? '' : s.controlUrl;
   $('controlToken').value = nativeControl ? '' : s.controlToken;
   if (nativeControl && state.control.state === 'idle') {
     setText('controlInfo', 'Built-in Windows control starts automatically with the app.');
