@@ -90,11 +90,13 @@ The Windows app is a native Flutter desktop application: camera capture through 
 - local fingertip edge/contrast and silhouette evidence that is independent of surface colour;
 - hysteresis, consecutive-frame activation and release validation, and tracking-jump rejection.
 
-States are `TOUCH`, `HOVER`, `RELEASE`, and `LOST`. Draw/Erase only act in `TOUCH`; `HOVER` moves the pointer; `RELEASE` ends a stroke after contact evidence drops; `LOST` ends it immediately. A single RGB camera cannot measure physical contact with certainty, so weak evidence always prefers `HOVER`.
+States are `TOUCH`, `HOVER`, `RELEASE`, and `LOST`. Draw/Erase only act in `TOUCH`; `HOVER` moves the pointer; `RELEASE` ends a stroke after contact evidence drops; `LOST` ends it immediately.
+
+MCI V2 separates image coordinates from calibrated surface coordinates through `surface_geometry.dart`. The four-corner profile is used to calculate a mapped surface point, inside/outside state, edge margin, perspective/calibration confidence, and an explicit **distance unavailable** status. A single RGB camera cannot measure metric fingertip-to-plane distance, so the engine never invents metres. Surface geometry is combined with fingertip localization, pose/depth contact evidence, local silhouette/edge evidence, temporal consistency, and motion evidence. The confidence weights are transparent and adjustable in Settings. Pose alone cannot force `TOUCH`; invalid calibration or weak evidence prefers `HOVER`. Projected surfaces reduce the visual weight and penalize changing visual evidence.
 
 ### Surface modes and calibration
 
-Settings include vertical-board and horizontal-table modes, white/black/unknown/projected surface types, camera resolution and frame rate. Each surface mode keeps an independent four-corner calibration profile. Calibration quality and camera-placement guidance are shown in the Board card and in the optional MCI debug panel. The existing four-point homography remains the source of camera-to-board mapping.
+Settings include vertical-board and horizontal-table modes, white/black/unknown/projected surface types, camera resolution and frame rate. Each surface mode keeps an independent profile containing corners, surface type, camera resolution/device, calibration quality, timestamp, and version. Switching modes loads that profile; invalid or missing profiles do not silently produce TOUCH. Calibration quality and camera-placement guidance are shown in the Board card and in the optional MCI debug panel. The existing four-point homography remains the source of camera-to-board mapping.
 
 ### Windows runner notes
 

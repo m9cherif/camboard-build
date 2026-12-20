@@ -17,6 +17,7 @@ import 'nvidia_assistant.dart';
 import 'homography.dart';
 import 'precision.dart';
 import 'settings.dart';
+import 'surface_geometry.dart';
 import 'surface_profile.dart';
 import 'touch_detector.dart';
 import 'tracker.dart';
@@ -66,6 +67,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   MediaStream? _stream;
   List<MediaDeviceInfo> _devices = <MediaDeviceInfo>[];
   Homography? _homography;
+  SurfaceGeometry? _surfaceGeometry;
   Timer? _pipeline;
   Timer? _cameraRetry;
   int _cameraSession = 0;
@@ -261,8 +263,32 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   Future<void> _persist() async {
     _settings.calibration = _cornerPoints;
-    _settings.calibrationProfiles = Map<String, List<Offset>>.from(_settings.calibrationProfiles);
-    if (_cornerPoints.length == 4) _settings.calibrationProfiles[_settings.surfaceMode] = List<Offset>.from(_cornerPoints);
+    _settings.calibrationProfiles = Map<String, CalibrationProfile>.from(_settings.calibrationProfiles);
+    if (_cornerPoints.length == 4) {
+      final existing = _settings.calibrationProfiles[_settings.surfaceMode];
+      var cornersChanged = existing == null || existing.corners.length != 4;
+      if (!cornersChanged) {
+        for (var i = 0; i < 4; i++) {
+          if ((existing.corners[i] - _cornerPoints[i]).distance > 1e-6) {
+            cornersChanged = true;
+            break;
+          }
+        }
+      }
+      if (cornersChanged) {
+        _settings.calibrationProfiles[_settings.surfaceMode] = CalibrationProfile(
+          mode: _settings.surfaceMode,
+          corners: List<Offset>.from(_cornerPoints),
+          quality: calibrationQuality(_cornerPoints),
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          version: 2,
+          cameraWidth: _settings.cameraWidth,
+          cameraHeight: _settings.cameraHeight,
+          cameraId: _settings.cameraId,
+          surfaceType: _settings.surfaceType,
+        );
+      }
+    }
     _settings.target = _tracker.target;
     _settings.inkColor = _inkColor.value;
     _settings.inkWidth = _inkWidth;
@@ -289,7 +315,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _inkColor = Color(_settings.inkColor);
     _inkWidth = _settings.inkWidth;
     if (next.surfaceMode != previousMode) {
-      _cornerPoints = List<Offset>.from(next.calibrationProfiles[next.surfaceMode] ?? const <Offset>[]);
+      _cornerPoints = List<Offset>.from(next.calibrationProfiles[next.surfaceMode]?.corners ?? const <Offset>[]);
       _settings.calibration = List<Offset>.from(_cornerPoints);
     } else {
       _cornerPoints = List<Offset>.from(_settings.calibration);
@@ -306,14 +332,17 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _applyHomography() {
-    _homography = _cornerPoints.length == 4
-        ? Homography.fromQuads(_cornerPoints, <Offset>[
-            const Offset(0, 0),
-            const Offset(1, 0),
-            const Offset(1, 1),
-            const Offset(0, 1),
-          ])
+    _surfaceGeometry = _cornerPoints.length == 4
+        ? SurfaceGeometry(
+            corners: _cornerPoints,
+            mode: surfaceModeFromName(_settings.surfaceMode),
+            type: surfaceTypeFromName(_settings.surfaceType),
+            cameraWidth: _settings.cameraWidth,
+            cameraHeight: _settings.cameraHeight,
+            cameraId: _settings.cameraId,
+          )
         : null;
+    _homography = _surfaceGeometry?.homography;
   }
 
   Future<void> _refreshDevices() async {
@@ -609,6 +638,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
           insideBoard: insideBoard,
           timestampSeconds: now,
           rgba: rgba,
+          surface: _surfaceGeometry,
         );
       }
       final instFps = _lastFrameAt == 0 ? 0.0 : 1 / (now - _lastFrameAt).clamp(1e-3, 1.0);
@@ -1042,7 +1072,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _clearCalibration() {
     _resetTouchTracking();
-    _settings.calibrationProfiles = Map<String, List<Offset>>.from(_settings.calibrationProfiles)..remove(_settings.surfaceMode);
+    _settings.calibrationProfiles = Map<String, CalibrationProfile>.from(_settings.calibrationProfiles)..remove(_settings.surfaceMode);
     setState(() {
       _cornerPoints = <Offset>[];
       _homography = null;
@@ -2102,6 +2132,14 @@ class _CamBoardPageState extends State<CamBoardPage> {
           final cameraIds = <String>['', ..._devices.map((device) => device.deviceId)];
           final cameraValue = cameraIds.contains(draft.cameraId) ? draft.cameraId : '';
           final releaseMax = (draft.touchActivation.clamp(0.35, 0.95) - 0.04).clamp(0.15, 0.90).toDouble();
+          final weightItems = <({String label, double value, ValueChanged<double> onChanged})>[
+            (label: 'Surface geometry', value: draft.weightGeometry, onChanged: (v) => setDialogState(() => draft.weightGeometry = v)),
+            (label: 'Fingertip localization', value: draft.weightLocalization, onChanged: (v) => setDialogState(() => draft.weightLocalization = v)),
+            (label: 'Pose + depth contact', value: draft.weightPose, onChanged: (v) => setDialogState(() => draft.weightPose = v)),
+            (label: 'Visual silhouette', value: draft.weightVisual, onChanged: (v) => setDialogState(() => draft.weightVisual = v)),
+            (label: 'Temporal consistency', value: draft.weightTemporal, onChanged: (v) => setDialogState(() => draft.weightTemporal = v)),
+            (label: 'Motion evidence', value: draft.weightMotion, onChanged: (v) => setDialogState(() => draft.weightMotion = v)),
+          ];
           return AlertDialog(
             title: const Text('Settings'),
             content: SizedBox(
@@ -2386,6 +2424,25 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       subtitle: const Text('Realtime cues, thresholds and calibration diagnostics'),
                       value: draft.showDebug,
                       onChanged: (value) => setDialogState(() => draft.showDebug = value),
+                    ),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+                      title: const Text('MCI confidence weights'),
+                      subtitle: const Text('Normalized automatically. Each signal contributes independently; pose alone cannot force TOUCH.'),
+                      children: <Widget>[
+                        for (final item in weightItems) ...<Widget>[
+                          Text('${item.label}: ${(item.value * 100).round()}%'),
+                          Slider(
+                            value: item.value.clamp(0.0, 1.0).toDouble(),
+                            min: 0,
+                            max: 1,
+                            divisions: 20,
+                            label: '${(item.value * 100).round()}%',
+                            onChanged: (value) => item.onChanged(value),
+                          ),
+                        ],
+                      ],
                     ),
                     const Divider(height: 28),
                     SwitchListTile(

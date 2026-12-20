@@ -35,7 +35,7 @@ class AppSettings {
     this.inkWidth = 4,
     this.target = MarkerTarget.finger,
     this.calibration = const <Offset>[],
-    this.calibrationProfiles = const <String, List<Offset>>{},
+    this.calibrationProfiles = const <String, CalibrationProfile>{},
     this.aiEnabled = false,
     this.ollamaBase = 'http://127.0.0.1:11434',
     this.ollamaModel = 'llava',
@@ -52,6 +52,12 @@ class AppSettings {
     this.touchRelease = 0.50,
     this.touchActivationFrames = 3,
     this.touchReleaseFrames = 2,
+    this.weightGeometry = 0.17,
+    this.weightLocalization = 0.12,
+    this.weightPose = 0.32,
+    this.weightVisual = 0.16,
+    this.weightTemporal = 0.13,
+    this.weightMotion = 0.10,
     this.cameraId = '',
     this.bridgeUrl = '',
     this.bridgeToken = '',
@@ -83,7 +89,7 @@ class AppSettings {
   double inkWidth;
   MarkerTarget target;
   List<Offset> calibration;
-  Map<String, List<Offset>> calibrationProfiles;
+  Map<String, CalibrationProfile> calibrationProfiles;
   bool aiEnabled;
   String ollamaBase;
   String ollamaModel;
@@ -100,6 +106,12 @@ class AppSettings {
   double touchRelease;
   int touchActivationFrames;
   int touchReleaseFrames;
+  double weightGeometry;
+  double weightLocalization;
+  double weightPose;
+  double weightVisual;
+  double weightTemporal;
+  double weightMotion;
   String cameraId;
   String bridgeUrl;
   String bridgeToken;
@@ -114,6 +126,14 @@ class AppSettings {
         releaseFrames: touchReleaseFrames,
         surfaceMode: surfaceModeFromName(surfaceMode),
         surfaceType: surfaceTypeFromName(surfaceType),
+        weights: ContactWeights(
+          geometry: weightGeometry,
+          localization: weightLocalization,
+          poseContact: weightPose,
+          visual: weightVisual,
+          temporal: weightTemporal,
+          motion: weightMotion,
+        ),
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -143,7 +163,7 @@ class AppSettings {
         'inkWidth': inkWidth,
         'target': target.toJson(),
         'calibration': calibration.map((p) => <double>[p.dx, p.dy]).toList(),
-        'calibrationProfiles': calibrationProfiles.map((key, value) => MapEntry<String, List<List<double>>>(key, value.map((p) => <double>[p.dx, p.dy]).toList())),
+        'calibrationProfiles': calibrationProfiles.map((key, value) => MapEntry<String, dynamic>(key, value.toJson())),
         'aiEnabled': aiEnabled,
         'ollamaBase': ollamaBase,
         'ollamaModel': ollamaModel,
@@ -160,6 +180,12 @@ class AppSettings {
         'touchRelease': touchRelease,
         'touchActivationFrames': touchActivationFrames,
         'touchReleaseFrames': touchReleaseFrames,
+        'weightGeometry': weightGeometry,
+        'weightLocalization': weightLocalization,
+        'weightPose': weightPose,
+        'weightVisual': weightVisual,
+        'weightTemporal': weightTemporal,
+        'weightMotion': weightMotion,
         'cameraId': cameraId,
         'bridgeUrl': bridgeUrl,
         'bridgeToken': bridgeToken,
@@ -192,8 +218,9 @@ class AppSettings {
         inkWidth: (json['inkWidth'] as num?)?.toDouble() ?? 4,
         target: json['target'] == null ? MarkerTarget.presets.first : MarkerTarget.fromJson(json['target'] as Map<String, dynamic>),
         calibration: (json['calibration'] as List<dynamic>? ?? <dynamic>[]).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList(),
-        calibrationProfiles: ((json['calibrationProfiles'] as Map<String, dynamic>?) ?? <String, dynamic>{})
-            .map((key, value) => MapEntry<String, List<Offset>>(key, (value as List<dynamic>).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList())),
+        calibrationProfiles: ((json['calibrationProfiles'] as Map<String, dynamic>?) ?? <String, dynamic>{}).map(
+          (key, value) => MapEntry<String, CalibrationProfile>(key, CalibrationProfile.fromJson(key, value)),
+        ),
         aiEnabled: json['aiEnabled'] as bool? ?? false,
         ollamaBase: json['ollamaBase'] as String? ?? 'http://127.0.0.1:11434',
         ollamaModel: json['ollamaModel'] as String? ?? 'llava',
@@ -210,6 +237,12 @@ class AppSettings {
         touchRelease: (json['touchRelease'] as num?)?.toDouble() ?? 0.50,
         touchActivationFrames: (json['touchActivationFrames'] as num?)?.toInt() ?? 3,
         touchReleaseFrames: (json['touchReleaseFrames'] as num?)?.toInt() ?? 2,
+        weightGeometry: (json['weightGeometry'] as num?)?.toDouble() ?? 0.17,
+        weightLocalization: (json['weightLocalization'] as num?)?.toDouble() ?? 0.12,
+        weightPose: (json['weightPose'] as num?)?.toDouble() ?? 0.32,
+        weightVisual: (json['weightVisual'] as num?)?.toDouble() ?? 0.16,
+        weightTemporal: (json['weightTemporal'] as num?)?.toDouble() ?? 0.13,
+        weightMotion: (json['weightMotion'] as num?)?.toDouble() ?? 0.10,
         cameraId: json['cameraId'] as String? ?? '',
         bridgeUrl: json['bridgeUrl'] as String? ?? '',
         bridgeToken: json['bridgeToken'] as String? ?? '',

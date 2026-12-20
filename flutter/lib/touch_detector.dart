@@ -3,9 +3,30 @@ import 'dart:typed_data';
 import 'dart:ui' show Offset;
 
 import 'hand_tracker.dart';
+import 'surface_geometry.dart';
 import 'surface_profile.dart';
 
 enum TouchState { touch, hover, release, lost }
+
+class ContactWeights {
+  const ContactWeights({
+    this.geometry = 0.17,
+    this.localization = 0.12,
+    this.poseContact = 0.32,
+    this.visual = 0.16,
+    this.temporal = 0.13,
+    this.motion = 0.10,
+  });
+
+  final double geometry;
+  final double localization;
+  final double poseContact;
+  final double visual;
+  final double temporal;
+  final double motion;
+
+  double get total => geometry + localization + poseContact + visual + temporal + motion;
+}
 
 class TouchConfig {
   const TouchConfig({
@@ -16,6 +37,7 @@ class TouchConfig {
     this.releaseFrames = 2,
     this.surfaceMode = SurfaceMode.verticalBoard,
     this.surfaceType = SurfaceType.unknown,
+    this.weights = const ContactWeights(),
   });
 
   final double sensitivity;
@@ -25,6 +47,7 @@ class TouchConfig {
   final int releaseFrames;
   final SurfaceMode surfaceMode;
   final SurfaceType surfaceType;
+  final ContactWeights weights;
 
   double get _sensitivityBias => (sensitivity.clamp(0.0, 1.0).toDouble() - 0.5) * 0.16;
 
@@ -50,8 +73,17 @@ class TouchEstimate {
     required this.motionSpeed,
     required this.visualCue,
     required this.silhouetteCue,
+    required this.surfaceGeometryConfidence,
+    required this.localizationConfidence,
+    required this.poseConfidence,
+    required this.temporalConfidence,
     required this.surfaceMode,
     required this.surfaceType,
+    required this.calibrationConfidence,
+    required this.surfacePoint,
+    required this.surfaceEdgeMargin,
+    required this.distanceAvailable,
+    required this.distanceStatus,
     required this.jump,
     this.tipPoint,
     this.mappedPoint,
@@ -69,8 +101,17 @@ class TouchEstimate {
   final double motionSpeed;
   final double visualCue;
   final double silhouetteCue;
+  final double surfaceGeometryConfidence;
+  final double localizationConfidence;
+  final double poseConfidence;
+  final double temporalConfidence;
   final SurfaceMode surfaceMode;
   final SurfaceType surfaceType;
+  final double calibrationConfidence;
+  final Offset? surfacePoint;
+  final double surfaceEdgeMargin;
+  final bool distanceAvailable;
+  final String distanceStatus;
   final bool jump;
   final Offset? tipPoint;
   final Offset? mappedPoint;
@@ -95,6 +136,7 @@ class TouchDetector {
   double _lastTimestamp = 0;
   double _smoothedSpeed = 0;
   double? _lastDepth;
+  double? _lastVisual;
   int _releaseDisplayFrames = 0;
 
   TouchConfig get config => _config;
@@ -108,6 +150,7 @@ class TouchDetector {
     _lastTimestamp = 0;
     _smoothedSpeed = 0;
     _lastDepth = null;
+    _lastVisual = null;
     _releaseDisplayFrames = 0;
   }
 
@@ -117,6 +160,7 @@ class TouchDetector {
     required bool insideBoard,
     required double timestampSeconds,
     Uint8List? rgba,
+    SurfaceGeometry? surface,
   }) {
     final lost = TouchEstimate(
       state: TouchState.lost,
@@ -131,8 +175,17 @@ class TouchDetector {
       motionSpeed: 0,
       visualCue: 0,
       silhouetteCue: 0,
+      surfaceGeometryConfidence: 0,
+      localizationConfidence: 0,
+      poseConfidence: 0,
+      temporalConfidence: 0,
       surfaceMode: _config.surfaceMode,
       surfaceType: _config.surfaceType,
+      calibrationConfidence: surface?.quality ?? 0,
+      surfacePoint: null,
+      surfaceEdgeMargin: 0,
+      distanceAvailable: false,
+      distanceStatus: 'No hand tracking',
       jump: false,
       tipPoint: null,
       mappedPoint: mappedPoint,
@@ -185,20 +238,40 @@ class TouchDetector {
     final depthDelta = _lastDepth == null ? 0.0 : ((depth - _lastDepth!) / dt).clamp(-2.0, 2.0).toDouble();
     final motionCue = (0.5 + depthDelta * 0.35).clamp(0.0, 1.0).toDouble();
     _lastDepth = depth;
+    final visualConsistency = _lastVisual == null ? 0.5 : (1 - (analysis.visual - _lastVisual!).abs() * 2).clamp(0.0, 1.0).toDouble();
+    _lastVisual = analysis.visual;
+    final temporal = (stability * 0.6 + visualConsistency * 0.4).clamp(0.0, 1.0).toDouble();
 
+    final observation = surface?.observe(tipPoint);
+    final surfaceConfidence =
+        observation == null ? 0.0 : (observation.perspectiveConfidence * (observation.inside ? (0.55 + 0.45 * math.min(observation.edgeMargin / 0.08, 1.0)) : 0.15)).clamp(0.0, 1.0).toDouble();
+    final localization = _localizationConfidence(hand, image, tipPoint);
     final vertical = _config.surfaceMode == SurfaceMode.verticalBoard;
     final depthWeight = vertical ? 0.70 : 0.55;
     final contactCore = poseScore * ((1 - depthWeight) + depthWeight * depth);
-    final visualWeight = _config.surfaceType == SurfaceType.projected ? 0.12 : 0.16;
-    final stabilityWeight = 0.10;
-    final motionWeight = 0.08;
-    final coreWeight = 1 - visualWeight - stabilityWeight - motionWeight;
-    var score = (contactCore * coreWeight + stability * stabilityWeight + analysis.visual * visualWeight + motionCue * motionWeight) * (0.85 + hand.confidence.clamp(0.5, 1.0) * 0.15);
+    final weights = _config.weights;
+    final effectiveVisualWeight = _config.surfaceType == SurfaceType.projected ? weights.visual * 0.5 : weights.visual;
+    final total = (weights.geometry + weights.localization + weights.poseContact + effectiveVisualWeight + weights.temporal + weights.motion).clamp(1e-6, double.infinity).toDouble();
+    var score = (contactCore * weights.poseContact +
+            analysis.visual * effectiveVisualWeight +
+            temporal * weights.temporal +
+            motionCue * weights.motion +
+            surfaceConfidence * weights.geometry +
+            localization * weights.localization) /
+        total;
+    score *= 0.85 + hand.confidence.clamp(0.5, 1.0) * 0.15;
     final release = _config.effectiveReleaseThreshold;
-    if (!insideBoard) {
+    final inside = observation?.inside ?? insideBoard;
+    if (!inside) {
       score = math.min(score * 0.35, math.max(0.0, release - 0.05));
     }
+    if (surfaceConfidence < 0.25 || localization < 0.35) {
+      score = math.min(score, math.max(0.0, release - 0.05));
+    }
     if (index.extension < 0.35) {
+      score = math.min(score, math.max(0.0, release - 0.05));
+    }
+    if (depth < (vertical ? 0.15 : 0.05)) {
       score = math.min(score, math.max(0.0, release - 0.05));
     }
     score = score.clamp(0.0, 1.0).toDouble();
@@ -258,12 +331,38 @@ class TouchDetector {
       motionSpeed: _smoothedSpeed,
       visualCue: analysis.visual,
       silhouetteCue: analysis.silhouette,
+      surfaceGeometryConfidence: surfaceConfidence,
+      localizationConfidence: localization,
+      poseConfidence: poseScore,
+      temporalConfidence: temporal,
       surfaceMode: _config.surfaceMode,
       surfaceType: _config.surfaceType,
+      calibrationConfidence: observation?.calibrationQuality ?? surface?.quality ?? 0,
+      surfacePoint: observation?.surfacePoint,
+      surfaceEdgeMargin: observation?.edgeMargin ?? 0,
+      distanceAvailable: observation?.distanceAvailable ?? false,
+      distanceStatus: observation?.distanceStatus ?? 'No calibrated surface',
       jump: jump,
       tipPoint: tipPoint,
       mappedPoint: mappedPoint,
     );
+  }
+
+  double _localizationConfidence(HandDetection hand, List<_P3> image, Offset tip) {
+    var visibilitySum = 0.0;
+    var visibilityCount = 0;
+    for (final landmark in hand.landmarks) {
+      final value = landmark.presence ?? landmark.visibility;
+      if (value != null && value.isFinite) {
+        visibilitySum += value;
+        visibilityCount++;
+      }
+    }
+    final landmarkConfidence = visibilityCount == 0 ? 0.8 : (visibilitySum / visibilityCount).clamp(0.0, 1.0).toDouble();
+    final scale = ((_distance(image[0], image[9])) / 120).clamp(0.0, 1.0).toDouble();
+    final border = <double>[tip.dx, 1 - tip.dx, tip.dy, 1 - tip.dy].reduce(math.min).clamp(0.0, 0.25).toDouble();
+    final edge = (border / 0.03).clamp(0.0, 1.0).toDouble();
+    return (hand.confidence.clamp(0.0, 1.0) * 0.50 + landmarkConfidence * 0.20 + scale * 0.15 + edge * 0.15).clamp(0.0, 1.0).toDouble();
   }
 
   List<_P3> _imagePoints(HandDetection hand) => hand.landmarks.map((point) => _P3(point.x * hand.width, point.y * hand.height, point.z * hand.width)).toList(growable: false);

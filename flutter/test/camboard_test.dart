@@ -5,6 +5,7 @@ import 'package:camboard/ai.dart';
 import 'package:camboard/homography.dart';
 import 'package:camboard/precision.dart';
 import 'package:camboard/settings.dart';
+import 'package:camboard/surface_geometry.dart';
 import 'package:camboard/surface_profile.dart';
 import 'package:camboard/nvidia_assistant.dart';
 import 'package:camboard/touch_detector.dart';
@@ -137,7 +138,7 @@ void main() {
     });
   });
   group('touch detection', () {
-    HandDetection hand({bool bent = false, double tipDepth = 0.15, double shift = 0}) {
+    HandDetection hand({bool bent = false, double tipDepth = 0.15, double shift = 0, double confidence = 0.95}) {
       final points = List<NormalizedLandmark>.filled(21, const NormalizedLandmark(x: 0.5, y: 0.5, z: 0));
       void put(int index, double x, double y, [double z = 0]) {
         points[index] = NormalizedLandmark(x: x, y: y, z: z);
@@ -165,14 +166,34 @@ void main() {
         put(group[2], baseX + 0.01, 0.55);
         put(group[3], baseX, 0.48);
       }
-      return HandDetection(landmarks: points, width: 640, height: 480, confidence: 0.95, handedness: 'Right', timestampMs: 0);
+      return HandDetection(landmarks: points, width: 640, height: 480, confidence: confidence, handedness: 'Right', timestampMs: 0);
     }
 
-    TouchEstimate feed(TouchDetector detector, int frame, {bool bent = false, double tipDepth = 0.15, double shift = 0, bool insideBoard = true}) => detector.update(
-          hand: hand(bent: bent, tipDepth: tipDepth, shift: shift),
+    final surface = SurfaceGeometry(
+      corners: <Offset>[const Offset(0, 0), const Offset(1, 0), const Offset(1, 1), const Offset(0, 1)],
+      mode: SurfaceMode.verticalBoard,
+      type: SurfaceType.white,
+      cameraWidth: 1280,
+      cameraHeight: 720,
+      cameraId: 'test',
+    );
+
+    TouchEstimate feed(
+      TouchDetector detector,
+      int frame, {
+      bool bent = false,
+      double tipDepth = 0.15,
+      double shift = 0,
+      double confidence = 0.95,
+      bool insideBoard = true,
+      bool withSurface = true,
+    }) =>
+        detector.update(
+          hand: hand(bent: bent, tipDepth: tipDepth, shift: shift, confidence: confidence),
           mappedPoint: const Offset(0.5, 0.5),
           insideBoard: insideBoard,
           timestampSeconds: frame / 30,
+          surface: withSurface && insideBoard ? surface : null,
         );
 
     test('requires consecutive frames and hysteresis before touch', () {
@@ -226,6 +247,134 @@ void main() {
       expect(low.effectiveReleaseThreshold, lessThan(low.effectiveActivateThreshold));
     });
   });
+  group('MCI V2 synthetic', () {
+    final surface = SurfaceGeometry(
+      corners: <Offset>[const Offset(0.05, 0.05), const Offset(0.95, 0.05), const Offset(0.95, 0.95), const Offset(0.05, 0.95)],
+      mode: SurfaceMode.verticalBoard,
+      type: SurfaceType.projected,
+      cameraWidth: 1280,
+      cameraHeight: 720,
+      cameraId: 'synthetic',
+    );
+
+    HandDetection hand({bool bent = false, double tipDepth = 0.15, double shift = 0, double confidence = 0.95}) {
+      final points = List<NormalizedLandmark>.filled(21, const NormalizedLandmark(x: 0.5, y: 0.5, z: 0));
+      void put(int index, double x, double y, [double z = 0]) => points[index] = NormalizedLandmark(x: x, y: y, z: z);
+      put(0, 0.5, 0.85);
+      put(5, 0.45 + shift, 0.55);
+      put(6, bent ? 0.55 + shift : 0.40 + shift, bent ? 0.45 : 0.42);
+      put(7, bent ? 0.55 + shift : 0.35 + shift, bent ? 0.30 : 0.29);
+      put(8, 0.30 + shift, 0.16, tipDepth);
+      for (final group in <List<int>>[
+        <int>[9, 10, 11, 12],
+        <int>[13, 14, 15, 16],
+        <int>[17, 18, 19, 20]
+      ]) {
+        final base = group[0] == 9 ? 0.55 : (group[0] == 13 ? 0.62 : 0.69);
+        put(group[0], base, 0.55);
+        put(group[1], base + 0.03, 0.62);
+        put(group[2], base + 0.01, 0.55);
+        put(group[3], base, 0.48);
+      }
+      return HandDetection(landmarks: points, width: 640, height: 480, confidence: confidence, handedness: 'Right', timestampMs: 0);
+    }
+
+    TouchEstimate feed(
+      TouchDetector detector,
+      int frame, {
+      bool bent = false,
+      double tipDepth = 0.15,
+      double shift = 0,
+      double confidence = 0.95,
+      bool withSurface = true,
+      SurfaceGeometry? override,
+      Uint8List? rgba,
+    }) =>
+        detector.update(
+          hand: hand(bent: bent, tipDepth: tipDepth, shift: shift, confidence: confidence),
+          mappedPoint: const Offset(0.5, 0.5),
+          insideBoard: true,
+          timestampSeconds: frame / 30,
+          surface: withSurface ? (override ?? surface) : null,
+          rgba: rgba,
+        );
+
+    test('surface observation reports mapped position and honest distance uncertainty', () {
+      final observation = surface.observe(const Offset(0.5, 0.5));
+      expect(observation.valid, isTrue);
+      expect(observation.inside, isTrue);
+      expect(observation.surfacePoint, isNotNull);
+      expect(observation.edgeMargin, greaterThan(0));
+      expect(observation.distanceAvailable, isFalse);
+      expect(observation.distanceStatus, contains('Unavailable'));
+    });
+
+    test('a close finger without depth evidence remains hover', () {
+      final detector = TouchDetector();
+      for (var i = 0; i < 5; i++) {
+        expect(feed(detector, i, tipDepth: 0.05).state, TouchState.hover);
+      }
+    });
+
+    test('invalid calibration and low-confidence tracking prefer hover', () {
+      final detector = TouchDetector();
+      for (var i = 0; i < 4; i++) {
+        expect(feed(detector, i, withSurface: false, confidence: 0.95).state, TouchState.hover);
+      }
+      final low = TouchDetector();
+      for (var i = 0; i < 4; i++) {
+        expect(feed(low, i, confidence: 0.50, override: surface).state, TouchState.lost);
+      }
+    });
+
+    test('moving away releases, parallel motion remains touch, and occlusion recovers', () {
+      final detector = TouchDetector();
+      for (var i = 0; i < 3; i++) {
+        expect(feed(detector, i).state, i == 2 ? TouchState.touch : TouchState.hover);
+      }
+      expect(feed(detector, 3, shift: 0.02).state, TouchState.touch);
+      expect(feed(detector, 4, tipDepth: -0.10).state, TouchState.touch);
+      expect(feed(detector, 5, tipDepth: -0.10).state, TouchState.release);
+      expect(detector.update(hand: null, mappedPoint: null, insideBoard: false, timestampSeconds: 0.2).state, TouchState.lost);
+      for (var i = 0; i < 4; i++) {
+        expect(feed(detector, 10 + i).state, i >= 2 ? TouchState.touch : TouchState.hover);
+      }
+    });
+
+    test('changing projected pixels do not turn a hover into touch', () {
+      Uint8List frame(int value) {
+        final data = Uint8List(640 * 480 * 4);
+        for (var i = 0; i < data.length; i += 4) {
+          data[i] = value;
+          data[i + 1] = value;
+          data[i + 2] = value;
+          data[i + 3] = 255;
+        }
+        return data;
+      }
+
+      final detector = TouchDetector(config: const TouchConfig(surfaceType: SurfaceType.projected));
+      for (var i = 0; i < 6; i++) {
+        expect(feed(detector, i, tipDepth: 0.05, rgba: frame(i.isEven ? 30 : 220)).state, TouchState.hover);
+      }
+    });
+
+    test('horizontal profile runs independently from vertical profile', () {
+      final horizontalSurface = SurfaceGeometry(
+        corners: surface.corners,
+        mode: SurfaceMode.horizontalTable,
+        type: SurfaceType.black,
+        cameraWidth: 1280,
+        cameraHeight: 720,
+        cameraId: 'synthetic',
+      );
+      final detector = TouchDetector(config: const TouchConfig(surfaceMode: SurfaceMode.horizontalTable, surfaceType: SurfaceType.black));
+      for (var i = 0; i < 3; i++) {
+        expect(feed(detector, i, override: horizontalSurface).state, i == 2 ? TouchState.touch : TouchState.hover);
+      }
+    });
+  });
+
   group('surface detection', () {
     test('local detector finds a dark board on a light background', () {
       const width = 80;
@@ -257,15 +406,26 @@ void main() {
         surfaceType: 'black',
         cameraWidth: 1920,
         cameraHeight: 1080,
-        calibrationProfiles: <String, List<Offset>>{
-          'horizontalTable': <Offset>[const Offset(0.1, 0.1), const Offset(0.9, 0.1), const Offset(0.9, 0.9), const Offset(0.1, 0.9)],
+        calibrationProfiles: <String, CalibrationProfile>{
+          'horizontalTable': CalibrationProfile(
+            mode: 'horizontalTable',
+            corners: <Offset>[const Offset(0.1, 0.1), const Offset(0.9, 0.1), const Offset(0.9, 0.9), const Offset(0.1, 0.9)],
+            quality: 0.8,
+            timestampMs: 1,
+            version: 2,
+            cameraWidth: 1920,
+            cameraHeight: 1080,
+            cameraId: 'test',
+            surfaceType: 'black',
+          ),
         },
       );
       final copy = AppSettings.fromJson(settings.toJson());
       expect(copy.surfaceMode, 'horizontalTable');
       expect(copy.surfaceType, 'black');
       expect(copy.cameraWidth, 1920);
-      expect(copy.calibrationProfiles['horizontalTable']!.length, 4);
+      expect(copy.calibrationProfiles['horizontalTable']!.corners.length, 4);
+      expect(copy.calibrationProfiles['horizontalTable']!.version, 2);
     });
   });
 
