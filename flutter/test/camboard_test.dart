@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:camboard/ai.dart';
 import 'package:camboard/homography.dart';
 import 'package:camboard/precision.dart';
+import 'package:camboard/hand_tracker.dart';
 import 'package:camboard/settings.dart';
 import 'package:camboard/surface_geometry.dart';
 import 'package:camboard/surface_profile.dart';
@@ -426,6 +427,46 @@ void main() {
       expect(copy.cameraWidth, 1920);
       expect(copy.calibrationProfiles['horizontalTable']!.corners.length, 4);
       expect(copy.calibrationProfiles['horizontalTable']!.version, 2);
+    });
+  });
+
+  group('hand intent gestures', () {
+    List<NormalizedLandmark> palm({required bool thumb, required bool index, required bool middle, required bool ring, required bool pinky}) {
+      final points = List<NormalizedLandmark>.generate(21, (i) => NormalizedLandmark(x: 0.5, y: 0.5, z: 0));
+      void place(int mcp, int pip, int dip, int tip, bool extended, double x) {
+        points[mcp] = NormalizedLandmark(x: x, y: 0.45, z: 0);
+        points[pip] = NormalizedLandmark(x: x, y: extended ? 0.33 : 0.52, z: extended ? 0 : 0.12);
+        points[dip] = NormalizedLandmark(x: x, y: extended ? 0.22 : 0.47, z: extended ? 0 : 0.18);
+        points[tip] = NormalizedLandmark(x: x, y: extended ? 0.12 : 0.41, z: extended ? 0 : 0.22);
+      }
+
+      points[0] = const NormalizedLandmark(x: 0.5, y: 0.72, z: 0);
+      place(1, 2, 3, 4, thumb, 0.35);
+      place(5, 6, 7, 8, index, 0.43);
+      place(9, 10, 11, 12, middle, 0.50);
+      place(13, 14, 15, 16, ring, 0.57);
+      place(17, 18, 19, 20, pinky, 0.64);
+      return points;
+    }
+
+    HandPose pose({required bool thumb, required bool index, required bool middle, required bool ring, required bool pinky}) => detectHandGesture(
+        HandDetection(landmarks: palm(thumb: thumb, index: index, middle: middle, ring: ring, pinky: pinky), width: 640, height: 480, confidence: 0.95, handedness: 'Right', timestampMs: 0));
+
+    test('fully open hand is track only', () {
+      final p = pose(thumb: true, index: true, middle: true, ring: true, pinky: true);
+      expect(p.openPalm, isTrue);
+      expect(handIntentForPose(p), HandIntent.track);
+    });
+
+    test('index-only hand is interact', () {
+      final p = pose(thumb: false, index: true, middle: false, ring: false, pinky: false);
+      expect(p.indexOnly, isTrue);
+      expect(handIntentForPose(p), HandIntent.interact);
+    });
+
+    test('curled hand is neutral', () {
+      final p = pose(thumb: false, index: false, middle: false, ring: false, pinky: false);
+      expect(handIntentForPose(p), HandIntent.neutral);
     });
   });
 

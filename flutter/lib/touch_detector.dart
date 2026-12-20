@@ -169,6 +169,7 @@ class TouchDetector {
     required double timestampSeconds,
     Uint8List? rgba,
     SurfaceGeometry? surface,
+    bool interactionAllowed = true,
   }) {
     final lost = TouchEstimate(
       state: TouchState.lost,
@@ -293,6 +294,9 @@ class TouchDetector {
       score = math.min(score, math.max(0.0, release - 0.05));
     }
     if (depth < (vertical ? 0.15 : 0.05)) {
+      score = math.min(score, math.max(0.0, release - 0.05));
+    }
+    if (!interactionAllowed) {
       score = math.min(score, math.max(0.0, release - 0.05));
     }
     score = score.clamp(0.0, 1.0).toDouble();

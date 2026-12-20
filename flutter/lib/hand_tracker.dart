@@ -25,8 +25,8 @@ class HandDetection {
   NormalizedLandmark get tip => landmarks[8];
 }
 
-class HandGesture {
-  const HandGesture({
+class HandPose {
+  const HandPose({
     required this.thumb,
     required this.index,
     required this.middle,
@@ -38,6 +38,13 @@ class HandGesture {
     required this.rightPinch,
     required this.openPalm,
     required this.closedFist,
+    required this.indexOnly,
+    required this.thumbExtension,
+    required this.indexExtension,
+    required this.middleExtension,
+    required this.ringExtension,
+    required this.pinkyExtension,
+    required this.valid,
   });
 
   final bool thumb;
@@ -51,20 +58,75 @@ class HandGesture {
   final bool rightPinch;
   final bool openPalm;
   final bool closedFist;
+  final bool indexOnly;
+  final double thumbExtension;
+  final double indexExtension;
+  final double middleExtension;
+  final double ringExtension;
+  final double pinkyExtension;
+  final bool valid;
+}
+
+/// High-level hand intent used by the interaction layer.
+///
+/// Fully open hand = tracking only. Index finger only = interaction (touch /
+/// draw / erase). Other hand shapes stay neutral and never start a stroke.
+enum HandIntent { track, interact, neutral }
+
+HandIntent handIntentForPose(HandPose pose) {
+  if (!pose.valid) return HandIntent.neutral;
+  if (pose.openPalm) return HandIntent.track;
+  if (pose.indexOnly) return HandIntent.interact;
+  return HandIntent.neutral;
 }
 
 double _pointDistance(NormalizedLandmark a, NormalizedLandmark b) => math.sqrt(math.pow(a.x - b.x, 2) + math.pow(a.y - b.y, 2));
 
 double _pixelDistance(NormalizedLandmark a, NormalizedLandmark b, int width, int height) => math.sqrt(math.pow((a.x - b.x) * width, 2) + math.pow((a.y - b.y) * height, 2));
 
-HandGesture detectHandGesture(HandDetection hand) {
+double _segmentExtension(List<NormalizedLandmark> landmarks, int mcp, int pip, int dip, int tip) {
+  double d(int a, int b) => _pointDistance(landmarks[a], landmarks[b]);
+  final total = d(mcp, pip) + d(pip, dip) + d(dip, tip);
+  if (total <= 1e-6) return 0;
+  final straightness = (d(mcp, tip) / total).clamp(0.0, 1.0).toDouble();
+  final outward = d(0, tip) > d(0, mcp) * 1.08 ? 1.0 : 0.0;
+  return (straightness * 0.8 + outward * 0.2).clamp(0.0, 1.0).toDouble();
+}
+
+HandPose detectHandGesture(HandDetection hand) {
   final landmarks = hand.landmarks;
-  final wrist = landmarks[0];
-  final thumb = _pointDistance(landmarks[4], wrist) > _pointDistance(landmarks[3], wrist);
-  final index = _pointDistance(landmarks[8], wrist) > _pointDistance(landmarks[6], wrist);
-  final middle = _pointDistance(landmarks[12], wrist) > _pointDistance(landmarks[10], wrist);
-  final ring = _pointDistance(landmarks[16], wrist) > _pointDistance(landmarks[14], wrist);
-  final pinky = _pointDistance(landmarks[20], wrist) > _pointDistance(landmarks[18], wrist);
+  if (landmarks.length < 21) {
+    return const HandPose(
+      thumb: false,
+      index: false,
+      middle: false,
+      ring: false,
+      pinky: false,
+      indexMiddleDistance: 0,
+      thumbIndexDistance: 0,
+      leftPinch: false,
+      rightPinch: false,
+      openPalm: false,
+      closedFist: false,
+      indexOnly: false,
+      thumbExtension: 0,
+      indexExtension: 0,
+      middleExtension: 0,
+      ringExtension: 0,
+      pinkyExtension: 0,
+      valid: false,
+    );
+  }
+  final thumbExt = _segmentExtension(landmarks, 1, 2, 3, 4);
+  final indexExt = _segmentExtension(landmarks, 5, 6, 7, 8);
+  final middleExt = _segmentExtension(landmarks, 9, 10, 11, 12);
+  final ringExt = _segmentExtension(landmarks, 13, 14, 15, 16);
+  final pinkyExt = _segmentExtension(landmarks, 17, 18, 19, 20);
+  final thumb = thumbExt >= 0.62;
+  final index = indexExt >= 0.62;
+  final middle = middleExt >= 0.62;
+  final ring = ringExt >= 0.62;
+  final pinky = pinkyExt >= 0.62;
   final scale = hand.width / 640;
   final leftThreshold = 25 * scale;
   final rightThreshold = 35 * scale;
@@ -72,9 +134,10 @@ HandGesture detectHandGesture(HandDetection hand) {
   final thumbIndexDistance = _pixelDistance(landmarks[4], landmarks[8], hand.width, hand.height);
   final openPalm = thumb && index && middle && ring && pinky;
   final closedFist = !thumb && !index && !middle && !ring && !pinky;
+  final indexOnly = index && !middle && !ring && !pinky && thumbExt < 0.55;
   final leftPinch = index && middle && indexMiddleDistance < leftThreshold;
   final rightPinch = index && thumb && thumbIndexDistance < rightThreshold;
-  return HandGesture(
+  return HandPose(
     thumb: thumb,
     index: index,
     middle: middle,
@@ -86,6 +149,13 @@ HandGesture detectHandGesture(HandDetection hand) {
     rightPinch: rightPinch,
     openPalm: openPalm,
     closedFist: closedFist,
+    indexOnly: indexOnly,
+    thumbExtension: thumbExt,
+    indexExtension: indexExt,
+    middleExtension: middleExt,
+    ringExtension: ringExt,
+    pinkyExtension: pinkyExt,
+    valid: true,
   );
 }
 

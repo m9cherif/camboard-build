@@ -116,6 +116,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   TouchState _touchState = TouchState.lost;
   TouchEstimate? _touchEstimate;
   double _touchConfidence = 0;
+  HandIntent _handIntent = HandIntent.neutral;
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -500,6 +501,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _touchState = TouchState.lost;
     _touchEstimate = null;
     _touchConfidence = 0;
+    _handIntent = HandIntent.neutral;
     if (clearStroke) _activeStroke = null;
   }
 
@@ -532,7 +534,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _handleFingerGestures(HandDetection? hand, Offset? point, double now, bool insideBoard) {
-    final active = hand != null && _settings.livePointer && _settings.mode == 'Track' && !_calibrating && insideBoard && point != null;
+    final active = hand != null && _settings.livePointer && _settings.mode == 'Track' && !_calibrating && insideBoard && point != null && _handIntent == HandIntent.interact;
     if (!active) {
       _resetFingerGestures(release: true);
       return;
@@ -562,10 +564,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       unawaited(_fingerClick('right'));
     }
     _fingerWasRightPinch = gesture.rightPinch;
-    if (gesture.openPalm && now - _fingerLastScroll >= 0.3) {
-      _fingerLastScroll = now;
-      unawaited(_performScroll(100));
-    } else if (gesture.closedFist && now - _fingerLastScroll >= 0.3) {
+    if (gesture.closedFist && now - _fingerLastScroll >= 0.3) {
       _fingerLastScroll = now;
       unawaited(_performScroll(-100));
     }
@@ -630,6 +629,18 @@ class _CamBoardPageState extends State<CamBoardPage> {
         }
       }
       final insideBoard = rawInside && boardPoint != null;
+      final previousIntent = _handIntent;
+      HandIntent handIntent = HandIntent.neutral;
+      if (_useFinger && hand != null) {
+        final pose = detectHandGesture(hand);
+        handIntent = handIntentForPose(pose);
+        if (previousIntent == HandIntent.interact && handIntent == HandIntent.track) {
+          _resetFingerGestures(release: true);
+          _activeStroke = null;
+        }
+      }
+      final interactionAllowed = handIntent == HandIntent.interact;
+      _handIntent = handIntent;
       TouchEstimate? touchEstimate;
       if (_useFinger) {
         touchEstimate = _touchDetector.update(
@@ -639,6 +650,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
           timestampSeconds: now,
           rgba: rgba,
           surface: _surfaceGeometry,
+          interactionAllowed: interactionAllowed,
         );
       }
       final instFps = _lastFrameAt == 0 ? 0.0 : 1 / (now - _lastFrameAt).clamp(1e-3, 1.0);
@@ -689,6 +701,16 @@ class _CamBoardPageState extends State<CamBoardPage> {
     if (_calibrating) return;
     final mode = _settings.mode;
     final needsTouch = _useFinger && _settings.touchSurface && (mode == 'Draw' || mode == 'Erase');
+    if (_useFinger && mode == 'Draw' && _handIntent != HandIntent.interact) {
+      if (_activeStroke != null || _laserPoint != null) {
+        setState(() {
+          _activeStroke = null;
+          _laserPoint = null;
+          _revision++;
+        });
+      }
+      return;
+    }
     if (needsTouch && _touchState != TouchState.touch) {
       if (_activeStroke != null || _laserPoint != null) {
         setState(() {
@@ -1685,6 +1707,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
       icon: Icons.science_outlined,
       children: <Widget>[
         Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
+        Text(
+            'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'index only = interact' : 'neutral'})'),
         Text('Surface: ${surfaceModeLabel(surfaceModeFromName(_settings.surfaceMode))} · ${surfaceTypeLabel(surfaceTypeFromName(_settings.surfaceType))}'),
         Text('Calibration: ${_cornerPoints.length == 4 ? pct(calibrationQuality(_cornerPoints)) : 'not calibrated'}'),
         if (estimate == null)
@@ -2048,7 +2072,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model with all 21 landmarks. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); an index-only hand is INTERACT (touch/draw/erase). Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
                 SizedBox(height: 12),
                 Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
