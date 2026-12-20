@@ -110,6 +110,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   bool _fingerTouchWasDown = false;
   Offset? _fingerScrollAnchor;
   double _fingerLastScrollAt = 0;
+  double _lastClearGesture = 0;
   Uint8List? _lastRgba;
   int _lastFrameWidth = 0;
   int _lastFrameHeight = 0;
@@ -610,11 +611,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
         }
         if (hand != null) {
           final tip = hand.tip;
-          mapped = Offset(_handFilterX.filter(tip.x, now), _handFilterY.filter(tip.y, now));
-          if (_settings.latencyMs > 0) {
-            mapped = predictPoint(mapped, Offset(_handFilterX.velocity, _handFilterY.velocity), _settings.latencyMs);
-            mapped = Offset(mapped.dx.clamp(0.0, 1.0).toDouble(), mapped.dy.clamp(0.0, 1.0).toDouble());
-          }
+          // Keep the pointer exactly on the observed fingertip. Do not add
+          // latency prediction or smoothing offset for the finger target.
+          mapped = Offset(tip.x.clamp(0.0, 1.0).toDouble(), tip.y.clamp(0.0, 1.0).toDouble());
           confidence = hand.confidence;
         }
       } else {
@@ -647,6 +646,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
         final pose = detectHandGesture(hand);
         _handPose = pose;
         handIntent = handIntentForPose(pose, requireThumb: _settings.interactRequiresThumb);
+        if ((_settings.mode == 'Draw' || _settings.mode == 'Erase') && pose.leftPinch && now - _lastClearGesture > 1.5) {
+          _lastClearGesture = now;
+          _clearStrokes();
+        }
         if (previousIntent == HandIntent.interact && handIntent == HandIntent.track) {
           _resetFingerGestures(release: true);
           _activeStroke = null;
@@ -688,9 +691,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
           _touchConfidence = 0;
         }
         if (_useFinger && _handError != handError) _handError = handError;
-        if (_useFinger && _activeStroke != null && (hand == null || boardPoint == null || (_settings.touchSurface && _touchState != TouchState.touch))) _activeStroke = null;
-        if (_useFinger && _settings.mode == 'Draw' && _settings.tool == 'laser' && (hand == null || boardPoint == null || (_settings.touchSurface && _touchState != TouchState.touch)))
-          _laserPoint = null;
+        if (_useFinger && _activeStroke != null && (hand == null || boardPoint == null || _handIntent != HandIntent.interact)) _activeStroke = null;
+        if (_useFinger && _settings.mode == 'Draw' && _settings.tool == 'laser' && (hand == null || boardPoint == null || _handIntent != HandIntent.interact)) _laserPoint = null;
         _revision++;
       });
       final canMovePointer = _useFinger && _touchState != TouchState.lost && !(touchEstimate?.jump ?? false);
@@ -715,18 +717,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   void _handleMode(Offset point) {
     if (_calibrating) return;
     final mode = _settings.mode;
-    final needsTouch = _useFinger && _settings.touchSurface && (mode == 'Draw' || mode == 'Erase');
-    if (_useFinger && mode == 'Draw' && _handIntent != HandIntent.interact) {
-      if (_activeStroke != null || _laserPoint != null) {
-        setState(() {
-          _activeStroke = null;
-          _laserPoint = null;
-          _revision++;
-        });
-      }
-      return;
-    }
-    if (needsTouch && _touchState != TouchState.touch) {
+    if (_useFinger && (mode == 'Draw' || mode == 'Erase') && _handIntent != HandIntent.interact) {
       if (_activeStroke != null || _laserPoint != null) {
         setState(() {
           _activeStroke = null;
@@ -893,7 +884,18 @@ class _CamBoardPageState extends State<CamBoardPage> {
       if (png == null || rgba == null) return;
       List<Offset>? quad;
       var provider = 'builtin';
-      if (_settings.aiEnabled && await _ai.available()) {
+      if (_settings.nvidiaEnabled) {
+        final nvidia = NvidiaAssistant(endpoint: _settings.nvidiaEndpoint, model: _settings.nvidiaModel);
+        if (nvidia.configured) {
+          final reply = await nvidia.diagnose(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes), prompt: BoardAiProvider.prompt(_frameWidth, _frameHeight));
+          final nvidiaQuad = reply == null ? null : BoardAiProvider.parseQuad(reply, _frameWidth, _frameHeight);
+          if (nvidiaQuad != null) {
+            quad = nvidiaQuad;
+            provider = 'nvidia';
+          }
+        }
+      }
+      if (quad == null && _settings.aiEnabled && await _ai.available()) {
         quad = await _ai.detectBoard(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes), _frameWidth, _frameHeight);
         if (quad != null) provider = 'ollama';
       }
@@ -2126,7 +2128,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); index extended while the other three fingers are closed is INTERACT (touch/draw/erase); an optional setting also requires an open thumb. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); index extended while the other three fingers are closed is INTERACT (touch/draw/erase); an optional setting also requires an open thumb. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. For the finger target, holding the INTERACT pose draws/erases continuously; returning to an open hand ends the stroke immediately. A two-finger index+middle pinch clears the current page in Draw/Erase mode. TOUCH/HOVER/RELEASE remain available for diagnostics.'),
                 SizedBox(height: 12),
                 Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
@@ -2450,14 +2452,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       subtitle: const Text('Track mode: pinch click/drag, palm/fist scroll'),
                       value: draft.livePointer,
                       onChanged: (value) => setDialogState(() => draft.livePointer = value),
-                    ),
-                    SwitchListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Require touch for drawing'),
-                      subtitle: const Text('Finger target: HOVER moves the cursor; TOUCH draws or erases'),
-                      value: draft.touchSurface,
-                      onChanged: (value) => setDialogState(() => draft.touchSurface = value),
                     ),
                     SwitchListTile(
                       dense: true,

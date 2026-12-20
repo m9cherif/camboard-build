@@ -78,7 +78,7 @@ The Windows app is a native Flutter desktop application: camera capture through 
 
 - Camera, hand tracking, touch estimation, calibration, drawing, erasing, pointer output, settings and calibration profiles work without a network connection.
 - The MediaPipe task model is bundled under `flutter/assets/mediapipe/` and is loaded locally.
-- Optional NVIDIA diagnostics are only sent when you press **NVIDIA diagnose**; failure leaves the local engine running normally.
+- Optional NVIDIA diagnostics are only sent when you press **NVIDIA diagnose** or **Detect board**; failure leaves the local engine running normally. NVIDIA can propose board corners, which are still parsed and validated locally.
 - The default NVIDIA route is the server-side `web/api/nvidia.php` proxy. API keys stay on the server. Direct developer use can instead point at an API endpoint with `NVIDIA_API_KEY` in the launch environment; the key is never stored in source or settings.
 
 ### MCI touch engine
