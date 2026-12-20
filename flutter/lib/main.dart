@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:webview_windows/webview_windows.dart';
 
 import 'device_bridge.dart';
 import 'updater.dart';
 
-const String _siteUrl = 'https://camboard.chrif.net/';
+const bool _offlineBuild = bool.fromEnvironment('CAMBOARD_OFFLINE', defaultValue: true);
+const String _remoteSiteUrl = 'https://camboard.chrif.net/';
+const String _offlineHost = 'camboard.local';
 const String _desktopBridgeScript = '''
 window.__camboardDesktop = true;
 ''';
@@ -42,6 +46,8 @@ class CamBoardWebPage extends StatefulWidget {
 }
 
 class _CamBoardWebPageState extends State<CamBoardWebPage> {
+  static const MethodChannel _windowChannel = MethodChannel('camboard/window');
+
   final WebviewController _webview = WebviewController();
   late final NativeControlBridge _nativeBridge = NativeControlBridge(_postNativeMessage);
   StreamSubscription<String>? _urlSubscription;
@@ -58,7 +64,9 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
   void initState() {
     super.initState();
     _initWebView();
-    Future<void>.delayed(const Duration(milliseconds: 700), _checkForUpdates);
+    if (!_offlineBuild) {
+      Future<void>.delayed(const Duration(milliseconds: 700), _checkForUpdates);
+    }
   }
 
   @override
@@ -71,7 +79,9 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
 
   bool _isTrustedHost(String? host) {
     final String normalized = (host ?? '').toLowerCase();
-    return normalized == 'camboard.chrif.net' || normalized == 'www.camboard.chrif.net';
+    return normalized == _offlineHost ||
+        normalized == 'camboard.chrif.net' ||
+        normalized == 'www.camboard.chrif.net';
   }
 
   bool _isTrustedUrl(String url) {
@@ -79,13 +89,49 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
     return uri != null && uri.scheme == 'https' && _isTrustedHost(uri.host);
   }
 
+  Map<String, dynamic>? _messageMap(dynamic message) {
+    try {
+      final dynamic decoded = message is String ? jsonDecode(message) : message;
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _postNativeMessage(Map<String, dynamic> message) async {
     await _webview.postWebMessage(jsonEncode(message));
   }
 
+  Future<void> _restoreWindow() async {
+    try {
+      await _windowChannel.invokeMethod<void>('restore');
+    } catch (_) {}
+  }
+
   void _onWebMessage(dynamic message) {
     if (!_isTrustedUrl(_currentUrl)) return;
+    final Map<String, dynamic>? map = _messageMap(message);
+    if (map != null && map['type'] == 'window') {
+      if (map['action'] == 'restore') unawaited(_restoreWindow());
+      return;
+    }
     unawaited(_nativeBridge.handle(message));
+  }
+
+  Directory? _findWebRoot() {
+    final List<String> candidates = <String>[
+      p.join(File(Platform.resolvedExecutable).parent.path, 'webroot'),
+      p.join(Directory.current.path, 'webroot'),
+      Directory.current.path,
+      p.normalize(p.join(Directory.current.path, '..')),
+    ];
+    for (final String candidate in candidates) {
+      final String index = p.join(candidate, 'index.html');
+      final String mainJs = p.join(candidate, 'web', 'js', 'main.js');
+      if (File(index).existsSync() && File(mainJs).existsSync()) {
+        return Directory(candidate);
+      }
+    }
+    return null;
   }
 
   Future<void> _initWebView() async {
@@ -102,11 +148,26 @@ class _CamBoardWebPageState extends State<CamBoardWebPage> {
       try {
         await _webview.setCacheDisabled(true);
       } catch (_) {}
-      final launchUrl = Uri.parse(_siteUrl).replace(
-        queryParameters: <String, String>{
-          'launch': DateTime.now().millisecondsSinceEpoch.toString(),
-        },
-      );
+
+      String baseUrl = _remoteSiteUrl;
+      if (_offlineBuild) {
+        final Directory? webRoot = _findWebRoot();
+        if (webRoot == null) {
+          throw StateError('Offline web files are missing. Reinstall CamBoard.');
+        }
+        await _webview.addVirtualHostNameMapping(
+          _offlineHost,
+          webRoot.path,
+          WebviewHostResourceAccessKind.allow,
+        );
+        baseUrl = 'https://$_offlineHost/index.html';
+      }
+
+      final Map<String, String> query = <String, String>{
+        'launch': DateTime.now().millisecondsSinceEpoch.toString(),
+        if (_offlineBuild) 'offline': '1',
+      };
+      final Uri launchUrl = Uri.parse(baseUrl).replace(queryParameters: query);
       await _webview.loadUrl(launchUrl.toString());
       if (mounted) setState(() => _ready = true);
     } on PlatformException catch (error) {

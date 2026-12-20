@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
-
 :root {
   --ink: #17233c;
   --muted: #667085;
@@ -15,7 +13,7 @@
   --radius: 16px;
   --radius-sm: 10px;
   --shadow: 0 12px 34px rgba(32, 53, 92, 0.08);
-  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
 }
 
 * { box-sizing: border-box; }
@@ -29,7 +27,7 @@ body {
     radial-gradient(900px 500px at 110% 0%, #e6f6d8 0%, transparent 55%),
     var(--paper);
   color: var(--ink);
-  font: 14px/1.5 'IBM Plex Sans', system-ui, sans-serif;
+  font: 14px/1.5 system-ui, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -58,6 +56,8 @@ code { font-family: var(--mono); font-size: 12px; background: #f1f4fa; padding: 
 .toolbar-sep { height: 1px; background: var(--line); margin: 3px 2px; }
 .side-toolbar button { width: 100%; padding: 8px 3px; font-size: 11.5px; line-height: 1.2; text-align: center; }
 .side-toolbar button.mode.active { box-shadow: inset 0 0 0 1px #b7c8fa; }
+.side-toolbar .toolbar-restore { display: none; }
+.side-toolbar .restore-only { display: none; }
 
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 12px; }
@@ -231,6 +231,18 @@ kbd { font-family: var(--mono); font-size: 11px; background: #f1f4fa; border: 1p
   .board { min-height: 58vh; }
   .modal-body.two-col, .settings-grid { grid-template-columns: 1fr; }
   .btn-grid { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 190px) {
+  html, body { height: 100%; overflow: hidden; background: var(--paper); min-width: 0; }
+  .skip-link, .shell, .toast-host, .modal { display: none !important; }
+  .side-toolbar {
+    left: 4px; top: 4px; transform: none; width: calc(100vw - 8px);
+    max-height: calc(100vh - 8px); gap: 5px; padding: 7px 5px; border-radius: 12px;
+  }
+  .side-toolbar .toolbar-restore { display: block; background: var(--blue); border-color: var(--blue); color: #fff; }
+  .side-toolbar .restore-only { display: block; }
+  .toolbar-label { font-size: 8px; }
+  .side-toolbar button { padding: 7px 2px; font-size: 10.5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

@@ -1,7 +1,7 @@
 import {
   clamp, orderQuad, polygonArea, quadQuality, pointInPolygon, lineIntersection,
   polygonCentroid, isConvex, dist, pointLineDistance,
-} from './geometry.js?v=0.4.20';
+} from './geometry.js?v=0.4.21';
 
 export function toGray(image, maxDim = 256) {
   const scale = Math.min(1, maxDim / Math.max(image.width, image.height));

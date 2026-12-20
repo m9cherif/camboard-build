@@ -7,7 +7,7 @@
   <meta name="description" content="CamBoard turns any projector or screen into an interactive board using AI board detection and precise marker tracking." />
   <link rel="manifest" href="/web/manifest.webmanifest" />
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/web/styles.css?v=0.4.20" />
+  <link rel="stylesheet" href="/web/styles.css?v=0.4.21" />
   <link rel="preload" href="/web/models/hand_landmarker.task" as="fetch" />
   <link rel="preload" href="/web/vendor/mediapipe/wasm/vision_wasm_internal.wasm" as="fetch" />
   <link rel="modulepreload" href="/web/vendor/mediapipe/vision_bundle.mjs" />
@@ -16,6 +16,8 @@
 <body>
   <a class="skip-link" href="#boardPanel">Skip to board</a>
   <aside class="side-toolbar" id="sideToolbar" aria-label="Always-visible board toolbar">
+    <button class="toolbar-action toolbar-restore" data-toolbar-action="restore" title="Restore the CamBoard window">Restore</button>
+    <span class="toolbar-sep restore-only" aria-hidden="true"></span>
     <span class="toolbar-label">MODE</span>
     <div class="toolbar-group" role="tablist" aria-label="Interaction mode">
       <button class="mode active" data-mode="track" role="tab" title="Track mode (1)">Track</button>
@@ -53,8 +55,8 @@
     <section class="workspace">
       <aside class="sidebar" aria-label="Capture and detection controls">
         <section class="card" id="windowsAppCard">
-          <div class="card-head"><h3>Windows app</h3><span class="chip">incremental updates</span></div>
-          <p class="hint">Download CamBoard for Windows. It opens this live CamBoard website with camera and microphone access, and keeps itself updated. If an automatic restart ever fails, download the latest zip and extract it over the old CamBoard folder.</p>
+          <div class="card-head"><h3>Windows app</h3><span class="chip">runs offline</span></div>
+          <p class="hint">Download CamBoard for Windows. It includes the full app and runs without an internet connection, with camera and microphone processing kept on your device. If you ever need a fresh copy, download the latest zip and extract it over the old CamBoard folder.</p>
           <div class="btn-row">
             <a class="button-like primary" href="/web/api/windows-download.php" download>Download for Windows</a>
           </div>
@@ -86,7 +88,7 @@
             <button id="btnSwitchCamera">Switch</button>
             <button id="btnMirror" class="toggle">Mirror</button>
           </div>
-          <p class="privacy">On-device vision runs locally; AI board detection and fingertip reacquisition send camera frames through CamBoard's server-side NVIDIA proxy (no key in your browser). The AI helper only receives your typed question.</p>
+          <p class="privacy" id="privacyNote">On-device vision runs locally; AI board detection and fingertip reacquisition send camera frames through CamBoard's server-side NVIDIA proxy (no key in your browser). The AI helper only receives your typed question.</p>
         </section>
 
         <section class="card">
@@ -114,7 +116,7 @@
 
         <section class="card">
           <div class="card-head"><h3>Board detection</h3><span id="aiState" class="chip">ready</span></div>
-          <p class="hint">Finds the board outline automatically using on-device vision, refined by NVIDIA AI. No browser key, login, or setup needed.</p>
+          <p class="hint" id="boardDetectHint">Finds the board outline automatically using on-device vision, refined by NVIDIA AI. No browser key, login, or setup needed.</p>
           <div class="btn-row">
             <button id="btnDetectBoard" class="primary">Detect board</button>
           </div>
@@ -122,7 +124,7 @@
           <p class="hint">If automatic detection misses, use Calibrate to place the four corners manually.</p>
         </section>
 
-        <section class="card">
+        <section class="card" id="aiHelperCard">
           <div class="card-head"><h3>AI helper</h3><span id="assistantState" class="chip">idle</span></div>
           <p class="hint">NVIDIA-powered setup assistant — no key or login needed in your browser. Falls back to local/free providers if needed.</p>
           <div class="btn-row">
@@ -273,7 +275,7 @@
           <h4>Quick start</h4>
           <ol>
             <li>Start the camera and mount it so the whole board is visible.</li>
-            <li>Press <b>Detect board</b> for AI corner detection, or <b>Calibrate</b> to tap four corners.</li>
+            <li id="helpQuickDetect">Press <b>Detect board</b> for automatic corner detection, or <b>Calibrate</b> to tap four corners.</li>
             <li>Click <b>Learn color from camera</b> while pointing your pen at the preview.</li>
             <li>Pick Track, Draw, Erase, Click or Scroll from the left toolbar (keys <kbd>1</kbd>–<kbd>5</kbd>).</li>
           </ol>
@@ -282,7 +284,7 @@
             <li><kbd>1</kbd>–<kbd>5</kbd> modes</li>
             <li><kbd>Space</kbd> pause / resume</li>
             <li><kbd>C</kbd> calibrate corners</li>
-            <li><kbd>D</kbd> AI board detection</li>
+            <li id="helpShortcutDetect"><kbd>D</kbd> board detection</li>
             <li><kbd>L</kbd> learn marker color</li>
             <li><kbd>Z</kbd> undo · <kbd>Shift+Z</kbd> redo</li>
             <li><kbd>H</kbd> HUD · <kbd>?</kbd> help · <kbd>,</kbd> settings</li>
@@ -293,9 +295,9 @@
         <div>
           <h4>Built-in detection and AI helper</h4>
           <ul>
-            <li><b>Board detection</b> — runs automatically with local vision plus NVIDIA AI through a server-side proxy. No API key, account, or extra setup is needed in your browser. Use <b>Calibrate</b> if you want to fine-tune the corners manually.</li>
-            <li><b>AI helper</b> — NVIDIA-powered setup and usage assistant, with local/free fallback providers. It retries automatically when a free fallback service is cooling down.</li>
-            <li><b>Privacy</b> — AI board detection and fingertip reacquisition send camera frames to NVIDIA via CamBoard's server-side proxy; no API key is exposed to the browser. The AI helper receives your typed question.</li>
+            <li><b>Board detection</b> — <span id="helpBoardText">runs automatically with local vision plus optional NVIDIA AI when online. No API key, account, or extra setup is needed in your browser. Use <b>Calibrate</b> if you want to fine-tune the corners manually.</span></li>
+            <li><b>AI helper</b> — NVIDIA-powered setup and usage assistant when online, with local/free fallback providers. It is disabled in the offline Windows app.</li>
+            <li><b>Privacy</b> — <span id="helpPrivacyText">AI board detection and fingertip reacquisition send camera frames to NVIDIA via CamBoard's server-side proxy; no API key is exposed to the browser. The AI helper receives your typed question.</span></li>
           </ul>
           <h4>Full device control</h4>
           <p>Connect the Python bridge to move the pointer, click, type, control media, volume, brightness, take screenshots and launch apps — all driven by your pen.</p>
@@ -329,6 +331,6 @@
     </div>
   </div>
 
-  <script type="module" src="/web/js/main.js?v=0.4.20"></script>
+  <script type="module" src="/web/js/main.js?v=0.4.21"></script>
 </body>
 </html>

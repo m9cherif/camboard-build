@@ -1,19 +1,19 @@
 import {
   $, $$, setText, toast, debounce, formatDuration,
   openModal, wireModals, fitCanvas,
-} from './ui.js?v=0.4.20';
-import { DEFAULTS, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.20';
-import { Calibration } from './calibration.js?v=0.4.20';
-import { BoardDetector } from './detector.js?v=0.4.20';
-import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.20';
-import { AIProviderManager } from './ai.js?v=0.4.20';
-import { DeviceController, BrowserDevice } from './control.js?v=0.4.20';
-import { GestureEngine } from './gestures.js?v=0.4.20';
-import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.20';
-import { clamp, dist, polygonArea } from './geometry.js?v=0.4.20';
-import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.20';
-import { HandTracker } from './hand_tracker.js?v=0.4.20';
-import { detectGesture } from './gesture_detector.js?v=0.4.20';
+} from './ui.js?v=0.4.21';
+import { DEFAULTS, OFFLINE, loadSettings, saveSettings, loadJSON, saveJSON, STORAGE, RESOLUTIONS, VERSION } from './config.js?v=0.4.21';
+import { Calibration } from './calibration.js?v=0.4.21';
+import { BoardDetector } from './detector.js?v=0.4.21';
+import { MarkerTracker, DEFAULT_TARGETS, learnTarget, skinRgbWeight } from './tracker.js?v=0.4.21';
+import { AIProviderManager } from './ai.js?v=0.4.21';
+import { DeviceController, BrowserDevice } from './control.js?v=0.4.21';
+import { GestureEngine } from './gestures.js?v=0.4.21';
+import { Recorder, canvasToStream, snapshotFromCanvas, downloadBlob, downloadText } from './recorder.js?v=0.4.21';
+import { clamp, dist, polygonArea } from './geometry.js?v=0.4.21';
+import { QuadConsensus, snapPoint, predictPoint, confidenceGate, OneEuroFilter } from './precision.js?v=0.4.21';
+import { HandTracker } from './hand_tracker.js?v=0.4.21';
+import { detectGesture } from './gesture_detector.js?v=0.4.21';
 
 const state = {
   settings: loadSettings(),
@@ -1202,7 +1202,8 @@ function updateHud() {
   setText('hudMode', `Mode: ${settings().mode}`);
   setText('hudFps', `FPS: ${state.fps.toFixed(0)}`);
   setText('hudControl', `Control: ${state.control.connected ? 'linked' : state.control.state}`);
-  const aiLabel = state.detectedQuad ? `AI: ${state.detectedQuad.source || 'board'}` : 'AI: idle';
+  const aiPrefix = OFFLINE ? 'Vision' : 'AI';
+  const aiLabel = state.detectedQuad ? `${aiPrefix}: ${state.detectedQuad.source || 'board'}` : `${aiPrefix}: idle`;
   setText('hudAi', aiLabel);
   const extra = $('hudExtra');
   if (extra) {
@@ -1849,7 +1850,8 @@ function applySettingsToUI() {
   if ($('snapGrid')) $('snapGrid').checked = s.snap;
   if ($('gridSize')) $('gridSize').value = String(s.gridSize);
   if ($('toolSelect')) $('toolSelect').value = s.tool || 'pen';
-  setText('aboutText', `CamBoard ${VERSION} · NVIDIA AI · local processing · ${state.calibration.homography ? 'calibrated' : 'not calibrated'}`);
+  const aboutMode = OFFLINE ? 'Offline · on-device only' : 'NVIDIA AI · local processing';
+  setText('aboutText', `CamBoard ${VERSION} · ${aboutMode} · ${state.calibration.homography ? 'calibrated' : 'not calibrated'}`);
   updateHud();
 }
 
@@ -1969,7 +1971,12 @@ function bindControls() {
   $$('.mode').forEach((button) => button.addEventListener('click', () => setMode(button.dataset.mode)));
   const toolbarActions = { undo: 'btnUndo', redo: 'btnRedo', clear: 'btnClear', save: 'btnSavePng' };
   $$('[data-toolbar-action]').forEach((button) => button.addEventListener('click', () => {
-    $(toolbarActions[button.dataset.toolbarAction])?.click();
+    const action = button.dataset.toolbarAction;
+    if (action === 'restore') {
+      window.chrome?.webview?.postMessage({ type: 'window', action: 'restore' });
+      return;
+    }
+    $(toolbarActions[action])?.click();
   }));
   $('btnUndo').addEventListener('click', undo);
   $('btnRedo').addEventListener('click', redo);
@@ -2116,7 +2123,22 @@ function bindShortcuts() {
   });
 }
 
+function applyOfflineMode() {
+  if (!OFFLINE) return;
+  $('aiHelperCard')?.setAttribute('hidden', '');
+  const privacy = $('privacyNote');
+  if (privacy) privacy.textContent = 'On-device vision runs locally inside this offline CamBoard app. No camera frames or questions leave the device.';
+  const boardHint = $('boardDetectHint');
+  if (boardHint) boardHint.textContent = 'Finds the board outline using on-device vision and local calibration. No network connection is used.';
+  setText('aiState', 'on-device');
+  const helpBoard = $('helpBoardText');
+  if (helpBoard) helpBoard.textContent = 'Board detection runs automatically with on-device vision. Use Calibrate if you want to fine-tune the corners manually.';
+  const helpPrivacy = $('helpPrivacyText');
+  if (helpPrivacy) helpPrivacy.textContent = 'The offline Windows app runs entirely on-device and makes no network requests.';
+}
+
 function registerServiceWorker() {
+  if (OFFLINE) return;
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/web/sw.js').then(() => {}).catch(() => {});
   }
@@ -2138,6 +2160,7 @@ function init() {
   bindControls();
   bindSettingsInputs();
   bindShortcuts();
+  applyOfflineMode();
   applySettingsToUI();
   setMode(settings().mode);
   resizeCanvases();

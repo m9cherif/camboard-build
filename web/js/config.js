@@ -6,6 +6,14 @@ export const STORAGE = {
   pages: 'camboard.pages.v1',
 };
 
+export const OFFLINE = (() => {
+  try {
+    return new URLSearchParams(globalThis.location?.search || '').has('offline');
+  } catch {
+    return false;
+  }
+})();
+
 export const DEFAULTS = {
   mode: 'track',
   tool: 'pen',
@@ -18,8 +26,8 @@ export const DEFAULTS = {
   resolution: '1280x720',
   deviceId: '',
   fps: 30,
-  aiEnabled: true,
-  aiOrder: ['nvidia', 'ollama', 'pollinations'],
+  aiEnabled: !OFFLINE,
+  aiOrder: OFFLINE ? [] : ['nvidia', 'ollama', 'pollinations'],
   ollamaBase: 'http://127.0.0.1:11434',
   ollamaModel: 'llava',
   pollinationsBase: 'https://text.pollinations.ai',
@@ -76,6 +84,10 @@ export function loadSettings() {
     }
     if (!base.nvidiaProxy) { base.nvidiaProxy = '/web/api/nvidia.php'; changed = true; }
     if (!base.nvidiaModel) { base.nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b'; changed = true; }
+    if (OFFLINE) {
+      if (base.aiEnabled) { base.aiEnabled = false; changed = true; }
+      if (!Array.isArray(base.aiOrder) || base.aiOrder.length) { base.aiOrder = []; changed = true; }
+    }
     if (changed && raw && typeof localStorage !== 'undefined') localStorage.setItem(STORAGE.settings, JSON.stringify(base));
   } catch { /* ignore */ }
   return base;
@@ -108,4 +120,4 @@ export const RESOLUTIONS = {
   '1920x1080': { width: 1920, height: 1080 },
 };
 
-export const VERSION = '0.4.20';
+export const VERSION = '0.4.21';
