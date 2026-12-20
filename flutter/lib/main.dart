@@ -75,6 +75,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   bool _calibrating = false;
   bool _fullscreen = false;
   bool _minimized = false;
+  bool _resumeCameraOnRestore = false;
   String _status = 'Camera idle';
   Offset? _markerRaw;
   Offset? _markerMapped;
@@ -327,6 +328,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       });
 
   Future<void> _startCamera({bool facingUser = false}) async {
+    if (_minimized) return;
     try {
       await _stopCamera();
       if (mounted) setState(() => _status = 'Starting camera');
@@ -455,12 +457,17 @@ class _CamBoardPageState extends State<CamBoardPage> {
     if (_minimized == minimized) return;
     _minimized = minimized;
     if (minimized) {
+      _resumeCameraOnRestore = _stream != null;
       _pipeline?.cancel();
       _pipeline = null;
       _resetFingerGestures(release: true);
       _resetTouchTracking();
       _dwellAnchor = null;
       _dwellProgress = 0;
+      if (_resumeCameraOnRestore) unawaited(_stopCamera());
+    } else if (_resumeCameraOnRestore) {
+      _resumeCameraOnRestore = false;
+      unawaited(_startCamera());
     } else if (_stream != null) {
       _startPipeline();
     }
