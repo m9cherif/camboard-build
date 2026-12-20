@@ -75,10 +75,10 @@ class HandPose {
 /// are closed = interaction (touch / draw / erase). Other shapes stay neutral.
 enum HandIntent { track, interact, neutral }
 
-HandIntent handIntentForPose(HandPose pose) {
+HandIntent handIntentForPose(HandPose pose, {bool requireThumb = false}) {
   if (!pose.valid) return HandIntent.neutral;
   if (pose.openPalm) return HandIntent.track;
-  if (pose.indexOnly) return HandIntent.interact;
+  if (pose.indexOnly && (!requireThumb || pose.thumb)) return HandIntent.interact;
   return HandIntent.neutral;
 }
 
@@ -144,9 +144,13 @@ HandPose detectHandGesture(HandDetection hand) {
   final rightThreshold = 35 * scale;
   final indexMiddleDistance = _pixelDistance(landmarks[8], landmarks[12], hand.width, hand.height);
   final thumbIndexDistance = _pixelDistance(landmarks[4], landmarks[8], hand.width, hand.height);
-  final openPalm = thumb && index && middle && ring && pinky;
+  // The thumb is often reported as straight even when tucked. Treat the
+  // four non-thumb fingers as the reliable shape, then optionally require a
+  // spatially open thumb.
+  final openPalm = index && middle && ring && pinky;
   final closedFist = !thumb && !index && !middle && !ring && !pinky;
-  final indexOnly = thumb && index && !middle && !ring && !pinky;
+  final otherMax = math.max(math.max(middleExt, ringExt), pinkyExt);
+  final indexOnly = indexExt >= 0.45 && indexExt > otherMax + 0.10;
   final leftPinch = index && middle && indexMiddleDistance < leftThreshold;
   final rightPinch = index && thumb && thumbIndexDistance < rightThreshold;
   return HandPose(

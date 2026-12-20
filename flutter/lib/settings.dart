@@ -47,6 +47,7 @@ class AppSettings {
     this.clickSound = false,
     this.livePointer = true,
     this.touchSurface = true,
+    this.interactRequiresThumb = false,
     this.touchSensitivity = 0.5,
     this.touchActivation = 0.72,
     this.touchRelease = 0.50,
@@ -102,6 +103,7 @@ class AppSettings {
   bool clickSound;
   bool livePointer;
   bool touchSurface;
+  bool interactRequiresThumb;
   double touchSensitivity;
   double touchActivation;
   double touchRelease;
@@ -178,6 +180,7 @@ class AppSettings {
         'clickSound': clickSound,
         'livePointer': livePointer,
         'touchSurface': touchSurface,
+        'interactRequiresThumb': interactRequiresThumb,
         'touchSensitivity': touchSensitivity,
         'touchActivation': touchActivation,
         'touchRelease': touchRelease,
@@ -236,6 +239,7 @@ class AppSettings {
         clickSound: json['clickSound'] as bool? ?? false,
         livePointer: json['livePointer'] as bool? ?? true,
         touchSurface: json['touchSurface'] as bool? ?? true,
+        interactRequiresThumb: json['interactRequiresThumb'] as bool? ?? false,
         touchSensitivity: (json['touchSensitivity'] as num?)?.toDouble() ?? 0.5,
         touchActivation: (json['touchActivation'] as num?)?.toDouble() ?? 0.72,
         touchRelease: (json['touchRelease'] as num?)?.toDouble() ?? 0.50,

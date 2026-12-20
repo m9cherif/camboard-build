@@ -106,6 +106,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   double _fingerLastRight = 0;
   double _fingerLastScroll = 0;
   double _fingerLastPointerSent = 0;
+  bool _fingerTouchWasDown = false;
+  Offset? _fingerScrollAnchor;
+  double _fingerLastScrollAt = 0;
   Uint8List? _lastRgba;
   int _lastFrameWidth = 0;
   int _lastFrameHeight = 0;
@@ -504,6 +507,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _touchEstimate = null;
     _touchConfidence = 0;
     _handIntent = HandIntent.neutral;
+    _fingerTouchWasDown = false;
+    _fingerScrollAnchor = null;
+    _fingerLastScrollAt = 0;
     _handPose = null;
     _lastHand = null;
     if (clearStroke) _activeStroke = null;
@@ -638,7 +644,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       if (_useFinger && hand != null) {
         final pose = detectHandGesture(hand);
         _handPose = pose;
-        handIntent = handIntentForPose(pose);
+        handIntent = handIntentForPose(pose, requireThumb: _settings.interactRequiresThumb);
         if (previousIntent == HandIntent.interact && handIntent == HandIntent.track) {
           _resetFingerGestures(release: true);
           _activeStroke = null;
@@ -791,11 +797,44 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _updateDwell(Offset? point) {
     if (_calibrating || point == null || (_settings.mode != 'Click' && _settings.mode != 'Scroll')) {
+      _fingerTouchWasDown = false;
+      _fingerScrollAnchor = null;
       _dwellAnchor = null;
       if (_dwellProgress != 0 && mounted) setState(() => _dwellProgress = 0);
       return;
     }
     final now = DateTime.now();
+    if (_useFinger) {
+      // Finger interaction uses touch edges and motion, not dwell timers.
+      // Click: a new TOUCH press clicks immediately (once per press).
+      // Scroll: TOUCH + vertical movement scrolls; hovering does nothing.
+      _dwellAnchor = null;
+      if (_dwellProgress != 0 && mounted) setState(() => _dwellProgress = 0);
+      if (_settings.mode == 'Click') {
+        if (_touchState == TouchState.touch && !_fingerTouchWasDown) {
+          _fingerTouchWasDown = true;
+          unawaited(_performClick(point));
+        } else if (_touchState != TouchState.touch) {
+          _fingerTouchWasDown = false;
+        }
+        return;
+      }
+      if (_touchState != TouchState.touch) {
+        _fingerScrollAnchor = null;
+        return;
+      }
+      final anchor = _fingerScrollAnchor;
+      if (anchor == null) {
+        _fingerScrollAnchor = point;
+        return;
+      }
+      final delta = point - anchor;
+      if (delta.dy.abs() < 0.018 || now.millisecondsSinceEpoch / 1000 - _fingerLastScrollAt < 0.04) return;
+      _fingerLastScrollAt = now.millisecondsSinceEpoch / 1000;
+      _fingerScrollAnchor = point;
+      unawaited(_performScroll(delta.dy < 0 ? _settings.scrollSpeed : -_settings.scrollSpeed));
+      return;
+    }
     if (_dwellAnchor == null || (_dwellAnchor! - point).distance > 0.02) {
       _dwellAnchor = point;
       _dwellSince = now;
@@ -1715,7 +1754,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       children: <Widget>[
         Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
         Text(
-            'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'thumb + index = interact' : 'neutral'})'),
+            'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'index-dominant = interact' : 'neutral'})'),
         if (_handPose != null)
           Text(
               'Fingers: ${_handPose!.valid ? 'thumb ${_handPose!.thumb ? 'up' : 'down'} ${(_handPose!.thumbExtension * 100).round()}% · index ${_handPose!.index ? 'up' : 'down'} ${(_handPose!.indexExtension * 100).round()}% · middle ${(_handPose!.middle ? 'up' : 'down')} ${(_handPose!.middleExtension * 100).round()}% · ring ${(_handPose!.ring ? 'up' : 'down')} ${(_handPose!.ringExtension * 100).round()}% · pinky ${(_handPose!.pinky ? 'up' : 'down')} ${(_handPose!.pinkyExtension * 100).round()}%' : 'invalid landmarks'}'),
@@ -2066,7 +2105,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Modes', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Track follows the marker. Draw paints with the selected tool. Erase removes nearby strokes. Click dwells on the board to click. Scroll dwells near the top or bottom edge to scroll.'),
+                    'Track follows the marker. Draw paints with the selected tool. Erase removes nearby strokes. For the finger target, Click fires on a new TOUCH (tap/press), and Scroll uses vertical TOUCH movement instead of dwelling in one place.'),
                 SizedBox(height: 12),
                 Text('Shortcuts', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
@@ -2083,7 +2122,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); thumb + index open with the other fingers closed is INTERACT (touch/draw/erase). Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); index extended while the other three fingers are closed is INTERACT (touch/draw/erase); an optional setting also requires an open thumb. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
                 SizedBox(height: 12),
                 Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
@@ -2415,6 +2454,14 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       subtitle: const Text('Finger target: HOVER moves the cursor; TOUCH draws or erases'),
                       value: draft.touchSurface,
                       onChanged: (value) => setDialogState(() => draft.touchSurface = value),
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Require thumb for interact'),
+                      subtitle: const Text('Off is more reliable: MediaPipe often reports a tucked thumb as straight'),
+                      value: draft.interactRequiresThumb,
+                      onChanged: (value) => setDialogState(() => draft.interactRequiresThumb = value),
                     ),
                     const SizedBox(height: 8),
                     const Text('Touch detection (finger target)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF475467))),

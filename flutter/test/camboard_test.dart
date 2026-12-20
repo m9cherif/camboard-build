@@ -458,16 +458,15 @@ void main() {
       expect(handIntentForPose(p), HandIntent.track);
     });
 
-    test('thumb + index hand is interact', () {
-      final p = pose(thumb: true, index: true, middle: false, ring: false, pinky: false);
+    test('index-dominant hand is interact', () {
+      final p = pose(thumb: false, index: true, middle: false, ring: false, pinky: false);
       expect(p.indexOnly, isTrue);
       expect(handIntentForPose(p), HandIntent.interact);
     });
 
-    test('index without thumb is neutral because thumb is noisy', () {
+    test('optional thumb requirement remains available', () {
       final p = pose(thumb: false, index: true, middle: false, ring: false, pinky: false);
-      expect(p.indexOnly, isFalse);
-      expect(handIntentForPose(p), HandIntent.neutral);
+      expect(handIntentForPose(p, requireThumb: true), HandIntent.neutral);
     });
 
     test('curled hand is neutral', () {
