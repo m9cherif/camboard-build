@@ -153,7 +153,17 @@ void FlutterWindow::RestoreMainWindow() {
   if (!hwnd) {
     return;
   }
-  if (IsIconic(hwnd)) {
+  if (toolbar_mode_) {
+    toolbar_mode_ = false;
+    if (toolbar_placement_.length == sizeof(WINDOWPLACEMENT)) {
+      SetWindowPlacement(hwnd, &toolbar_placement_);
+    } else if (IsIconic(hwnd)) {
+      ShowWindow(hwnd, SW_RESTORE);
+    } else {
+      ShowWindow(hwnd, SW_SHOW);
+    }
+    toolbar_placement_ = {};
+  } else if (IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_RESTORE);
   } else {
     ShowWindow(hwnd, SW_SHOW);
@@ -162,26 +172,37 @@ void FlutterWindow::RestoreMainWindow() {
   SetForegroundWindow(hwnd);
 }
 
-void FlutterWindow::NotifyWindowState(bool minimized) {
-  if (!window_channel_) {
-    return;
-  }
-  flutter::EncodableMap state;
-  state[flutter::EncodableValue("minimized")] =
-      flutter::EncodableValue(minimized);
-  window_channel_->InvokeMethod(
-      "windowState",
-      std::make_unique<flutter::EncodableValue>(std::move(state)));
-}
-
 void FlutterWindow::MinimizeMainWindow() {
   HWND hwnd = GetHandle();
-  if (hwnd) {
-    ShowWindow(hwnd, SW_MINIMIZE);
-    if (IsIconic(hwnd)) {
-      PostMessage(hwnd, kShowToolbarMessage, 0, 0);
-    }
+  if (!hwnd) {
+    return;
   }
+  if (!toolbar_mode_) {
+    toolbar_placement_ = {};
+    toolbar_placement_.length = sizeof(WINDOWPLACEMENT);
+    if (!GetWindowPlacement(hwnd, &toolbar_placement_)) {
+      toolbar_placement_ = {};
+    }
+    RECT normal = {};
+    if (toolbar_placement_.length == sizeof(WINDOWPLACEMENT)) {
+      normal = toolbar_placement_.rcNormalPosition;
+    } else {
+      GetWindowRect(hwnd, &normal);
+    }
+    if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+      ShowWindow(hwnd, SW_RESTORE);
+    }
+    const int virtual_right = GetSystemMetrics(SM_XVIRTUALSCREEN) +
+                              GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int margin = MulDiv(32, FlutterDesktopGetDpiForMonitor(
+                                        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)),
+                              96);
+    SetWindowPos(hwnd, nullptr, virtual_right + margin,
+                 GetSystemMetrics(SM_YVIRTUALSCREEN), normal.right - normal.left,
+                 normal.bottom - normal.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    toolbar_mode_ = true;
+  }
+  ShowToolbar();
 }
 
 void FlutterWindow::HandleWindowCall(
@@ -255,18 +276,34 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == WM_SYSCOMMAND) {
+    const WPARAM command = wparam & 0xFFF0;
+    if (command == SC_MINIMIZE) {
+      MinimizeMainWindow();
+      return 0;
+    }
+    if (command == SC_RESTORE && toolbar_mode_) {
+      RestoreMainWindow();
+      return 0;
+    }
+  }
+
   switch (message) {
     case WM_SIZE:
       if (wparam == SIZE_MINIMIZED) {
-        NotifyWindowState(true);
         PostMessage(hwnd, kShowToolbarMessage, 0, 0);
       } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
-        NotifyWindowState(false);
         HideToolbar();
       }
       break;
     case kShowToolbarMessage:
       if (IsIconic(hwnd)) {
+        // A real minimize (for example Win+D) would stop Flutter rendering and
+        // break camera capture. Restore it, then switch to the off-screen
+        // toolbar layout instead.
+        ShowWindow(hwnd, SW_RESTORE);
+        MinimizeMainWindow();
+      } else {
         ShowToolbar();
       }
       return 0;

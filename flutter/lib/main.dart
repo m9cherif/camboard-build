@@ -70,8 +70,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
   bool _busy = false;
   bool _calibrating = false;
   bool _fullscreen = false;
-  bool _minimized = false;
-  bool _resumeCameraOnRestore = false;
   String _status = 'Camera idle';
   Offset? _markerRaw;
   Offset? _markerMapped;
@@ -136,11 +134,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<dynamic> _handleWindowCall(MethodCall call) async {
-    if (call.method == 'windowState') {
-      final args = call.arguments is Map ? Map<String, dynamic>.from(call.arguments as Map) : <String, dynamic>{};
-      _applyMinimizedState(args['minimized'] == true);
-      return null;
-    }
     if (call.method == 'toolbarReady') {
       await _pushToolbarState();
       return null;
@@ -324,7 +317,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
       });
 
   Future<void> _startCamera({bool facingUser = false}) async {
-    if (_minimized) return;
     try {
       await _stopCamera();
       if (mounted) setState(() => _status = 'Starting camera');
@@ -365,7 +357,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _startPipeline() {
-    if (_minimized) return;
     _pipeline?.cancel();
     final ms = (1000 / _settings.fps.clamp(10, 60)).round().clamp(16, 200);
     _pipeline = Timer.periodic(Duration(milliseconds: ms), (_) => _processFrame());
@@ -415,12 +406,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<ui.Image?> _captureImage({double scale = 0.7}) async {
-    if (_minimized) return null;
     final context = _previewKey.currentContext;
     if (context == null) return null;
     final boundary = context.findRenderObject();
     if (boundary is! RenderRepaintBoundary) return null;
-    if (boundary.size.width < 1 || boundary.size.height < 1) return null;
     return boundary.toImage(pixelRatio: scale);
   }
 
@@ -447,27 +436,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _fingerDragging = false;
     _fingerPinchStarted = null;
     _fingerWasRightPinch = false;
-  }
-
-  void _applyMinimizedState(bool minimized) {
-    if (_minimized == minimized) return;
-    _minimized = minimized;
-    if (minimized) {
-      _resumeCameraOnRestore = _stream != null;
-      _pipeline?.cancel();
-      _pipeline = null;
-      _resetFingerGestures(release: true);
-      _resetTouchTracking();
-      _dwellAnchor = null;
-      _dwellProgress = 0;
-      if (_resumeCameraOnRestore) unawaited(_stopCamera());
-    } else if (_resumeCameraOnRestore) {
-      _resumeCameraOnRestore = false;
-      unawaited(_startCamera());
-    } else if (_stream != null) {
-      _startPipeline();
-    }
-    if (mounted) setState(() {});
   }
 
   void _resetTouchTracking({bool clearStroke = true}) {
@@ -547,15 +515,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<void> _processFrame() async {
-    if (_busy || _minimized || _settings.paused || _stream == null) return;
+    if (_busy || _settings.paused || _stream == null) return;
     _busy = true;
     try {
       final image = await _captureImage();
       if (image == null) return;
-      if (_minimized) {
-        image.dispose();
-        return;
-      }
       _frameWidth = image.width;
       _frameHeight = image.height;
       final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -1000,13 +964,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<void> _windowAction(String method) async {
-    final minimizing = method == 'minimize';
-    if (minimizing) _applyMinimizedState(true);
     try {
       await _windowChannel.invokeMethod<void>(method);
-    } catch (_) {
-      if (minimizing) _applyMinimizedState(false);
-    }
+    } catch (_) {}
   }
 
   Future<void> _onBoardTap(TapDownDetails details, Size size) async {

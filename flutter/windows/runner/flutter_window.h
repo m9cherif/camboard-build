@@ -39,6 +39,8 @@ class FlutterWindow : public Win32Window {
 
   std::unique_ptr<ToolbarWindow> toolbar_;
   std::optional<flutter::EncodableValue> toolbar_state_;
+  bool toolbar_mode_ = false;
+  WINDOWPLACEMENT toolbar_placement_ = {};
 
   void HandleWindowCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -51,7 +53,6 @@ class FlutterWindow : public Win32Window {
   void PositionToolbar();
   void RestoreMainWindow();
   void MinimizeMainWindow();
-  void NotifyWindowState(bool minimized);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
