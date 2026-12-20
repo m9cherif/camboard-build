@@ -29,6 +29,8 @@ class MarkerTarget {
         valMin: (json['valMin'] as num).toDouble(),
       );
 
+  static const MarkerTarget finger = MarkerTarget(name: 'finger', hue: 0, hueTolerance: 22, satMin: 0.32, valMin: 0.28);
+
   static const List<MarkerTarget> presets = <MarkerTarget>[
     MarkerTarget(name: 'red', hue: 0, hueTolerance: 22, satMin: 0.32, valMin: 0.28),
     MarkerTarget(name: 'orange', hue: 28, hueTolerance: 18, satMin: 0.4, valMin: 0.3),

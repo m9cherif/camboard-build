@@ -64,6 +64,15 @@ class Win32Window {
                                  WPARAM const wparam,
                                  LPARAM const lparam) noexcept;
 
+  // Customizes the native window style used by Create.
+  virtual DWORD GetWindowStyle() const;
+
+  // Customizes the extended native window style used by Create.
+  virtual DWORD GetWindowExStyle() const;
+
+  // Customizes the ShowWindow command used by Show.
+  virtual int GetShowCommand() const;
+
   // Called when CreateAndShow is called, allowing subclass window-related
   // setup. Subclasses should return false if setup fails.
   virtual bool OnCreate();

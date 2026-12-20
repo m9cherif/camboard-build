@@ -23,7 +23,7 @@ class AppSettings {
     this.tool = 'pen',
     this.inkColor = 0xFFE11D48,
     this.inkWidth = 4,
-    this.target = const MarkerTarget(name: 'red', hue: 0, hueTolerance: 22, satMin: 0.32, valMin: 0.28),
+    this.target = MarkerTarget.finger,
     this.calibration = const <Offset>[],
     this.aiEnabled = false,
     this.ollamaBase = 'http://127.0.0.1:11434',
@@ -34,6 +34,7 @@ class AppSettings {
     this.showQuad = true,
     this.underlay = true,
     this.clickSound = false,
+    this.livePointer = true,
     this.cameraId = '',
     this.bridgeUrl = '',
     this.bridgeToken = '',
@@ -66,6 +67,7 @@ class AppSettings {
   bool showQuad;
   bool underlay;
   bool clickSound;
+  bool livePointer;
   String cameraId;
   String bridgeUrl;
   String bridgeToken;
@@ -100,6 +102,7 @@ class AppSettings {
         'showQuad': showQuad,
         'underlay': underlay,
         'clickSound': clickSound,
+        'livePointer': livePointer,
         'cameraId': cameraId,
         'bridgeUrl': bridgeUrl,
         'bridgeToken': bridgeToken,
@@ -137,6 +140,7 @@ class AppSettings {
         showQuad: json['showQuad'] as bool? ?? true,
         underlay: json['underlay'] as bool? ?? true,
         clickSound: json['clickSound'] as bool? ?? false,
+        livePointer: json['livePointer'] as bool? ?? true,
         cameraId: json['cameraId'] as String? ?? '',
         bridgeUrl: json['bridgeUrl'] as String? ?? '',
         bridgeToken: json['bridgeToken'] as String? ?? '',

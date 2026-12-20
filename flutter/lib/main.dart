@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -13,12 +12,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'ai.dart';
 import 'board_painter.dart';
 import 'device_bridge.dart';
+import 'hand_tracker.dart';
 import 'homography.dart';
 import 'precision.dart';
 import 'settings.dart';
+import 'toolbar.dart';
 import 'tracker.dart';
+import 'updater.dart';
 
 void main() => runApp(const CamBoardApp());
+
+@pragma('vm:entry-point')
+void toolbarMain() => runApp(const CamBoardToolbarApp());
 
 class CamBoardApp extends StatelessWidget {
   const CamBoardApp({super.key});
@@ -52,6 +57,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   final GlobalKey _boardKey = GlobalKey();
   final NativeControlBridge _control = NativeControlBridge((_) async {});
   final MarkerTracker _tracker = MarkerTracker();
+  final HandTracker _handTracker = HandTracker();
+  final OneEuroFilter _handFilterX = OneEuroFilter(minCutoff: 1.4, beta: 0.08);
+  final OneEuroFilter _handFilterY = OneEuroFilter(minCutoff: 1.4, beta: 0.08);
   final BoardAiProvider _ai = BoardAiProvider();
   final LocalBoardDetector _localDetector = LocalBoardDetector();
 
@@ -85,9 +93,21 @@ class _CamBoardPageState extends State<CamBoardPage> {
   DateTime _lastClick = DateTime.fromMillisecondsSinceEpoch(0);
   String _aiState = 'idle';
   bool _controlErrorShown = false;
+  bool _handLoading = false;
+  String? _handError;
+  bool _fingerDragging = false;
+  bool _fingerWasRightPinch = false;
+  double? _fingerPinchStarted;
+  double _fingerLastClick = 0;
+  double _fingerLastRight = 0;
+  double _fingerLastScroll = 0;
+  double _fingerLastPointerSent = 0;
   Uint8List? _lastRgba;
   int _lastFrameWidth = 0;
   int _lastFrameHeight = 0;
+  String? _updateMessage;
+  UpdateResult? _pendingUpdate;
+  bool _restartingUpdate = false;
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -107,14 +127,77 @@ class _CamBoardPageState extends State<CamBoardPage> {
   @override
   void initState() {
     super.initState();
+    _windowChannel.setMethodCallHandler(_handleWindowCall);
     _bootstrap();
+    unawaited(_checkForUpdates());
   }
+
+  Future<dynamic> _handleWindowCall(MethodCall call) async {
+    if (call.method == 'toolbarReady') {
+      await _pushToolbarState();
+      return null;
+    }
+    if (call.method != 'command') return null;
+    final args = call.arguments is Map ? Map<String, dynamic>.from(call.arguments as Map) : <String, dynamic>{};
+    final action = args['action']?.toString() ?? '';
+    switch (action) {
+      case 'setMode':
+        final mode = args['mode']?.toString() ?? '';
+        if (_modes.contains(mode)) _setMode(mode);
+        break;
+      case 'undo':
+        _undo();
+        break;
+      case 'redo':
+        _redoStroke();
+        break;
+      case 'clear':
+        _clearStrokes();
+        break;
+      case 'save':
+        await _exportBoard();
+        break;
+      case 'prevPage':
+        _switchPage(-1);
+        break;
+      case 'nextPage':
+        _switchPage(1);
+        break;
+      case 'newPage':
+        _newPage();
+        break;
+      case 'togglePause':
+        _togglePause();
+        break;
+      case 'settings':
+        await _windowAction('restore');
+        await _openSettings();
+        break;
+    }
+    await _pushToolbarState();
+    return null;
+  }
+
+  Future<void> _pushToolbarState() async {
+    if (!mounted) return;
+    try {
+      await _windowChannel.invokeMethod<void>('toolbarState', <String, dynamic>{
+        'mode': _settings.mode,
+        'paused': _settings.paused,
+        'page': _pageIndex + 1,
+        'pages': _pages.length,
+        'canUndo': _strokes.isNotEmpty,
+        'canRedo': _redo.isNotEmpty,
+      });
+    } catch (_) {}
+  }
+
+  void _notifyToolbar() => unawaited(_pushToolbarState());
 
   Future<void> _bootstrap() async {
     try {
       await _renderer.initialize();
-    } catch (_) {
-    }
+    } catch (_) {}
     await _loadState();
     if (!mounted) return;
     if (_settings.autoStart) {
@@ -139,17 +222,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _applyRuntimeSettings();
       try {
         if (pagesRaw != null) {
-          _pages = (jsonDecode(pagesRaw) as List<dynamic>)
-              .map((page) => (page as List<dynamic>)
-                  .map((s) => Stroke.fromJson(s as Map<String, dynamic>))
-                  .toList())
-              .toList();
+          _pages = (jsonDecode(pagesRaw) as List<dynamic>).map((page) => (page as List<dynamic>).map((s) => Stroke.fromJson(s as Map<String, dynamic>)).toList()).toList();
         } else if (strokesRaw != null) {
-          _pages = <List<Stroke>>[
-            (jsonDecode(strokesRaw) as List<dynamic>)
-                .map((s) => Stroke.fromJson(s as Map<String, dynamic>))
-                .toList()
-          ];
+          _pages = <List<Stroke>>[(jsonDecode(strokesRaw) as List<dynamic>).map((s) => Stroke.fromJson(s as Map<String, dynamic>)).toList()];
         }
       } catch (_) {
         _pages = <List<Stroke>>[<Stroke>[]];
@@ -159,7 +234,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _strokes = _pages[_pageIndex];
       _revision++;
     });
+    _notifyToolbar();
   }
+
+  bool get _useFinger => _settings.target.name == 'finger';
 
   void _applyRuntimeSettings() {
     _tracker.target = _settings.target;
@@ -187,6 +265,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<void> _commitSettings(AppSettings next) async {
+    _resetFingerGestures(release: true);
+    _handFilterX.reset();
+    _handFilterY.reset();
     _settings = next;
     _applyRuntimeSettings();
     _inkColor = Color(_settings.inkColor);
@@ -196,9 +277,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
     if (mounted) setState(() => _revision++);
     await _persist();
     if (_stream != null) _startPipeline();
+    if (_useFinger) unawaited(_warmHandTracker());
     if (_settings.autoDetect && _cornerPoints.length != 4 && _stream != null) {
       _detectBoard();
     }
+    _notifyToolbar();
   }
 
   void _applyHomography() {
@@ -217,8 +300,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       final all = await navigator.mediaDevices.enumerateDevices();
       final cameras = all.where((device) => device.kind == 'videoinput').toList();
       if (mounted) setState(() => _devices = cameras);
-    } catch (_) {
-    }
+    } catch (_) {}
   }
 
   Future<MediaStream> _openMedia(Map<String, dynamic> video) => navigator.mediaDevices.getUserMedia(<String, dynamic>{
@@ -254,6 +336,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       if (!mounted) return;
       setState(() => _status = 'Camera connected');
       _startPipeline();
+      if (_useFinger) unawaited(_warmHandTracker());
       _refreshDevices();
       if (_settings.autoDetect && _cornerPoints.length != 4) {
         Future<void>.delayed(const Duration(milliseconds: 900), () {
@@ -280,6 +363,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _renderer.srcObject = null;
     _lastRgba = null;
     _busy = false;
+    _resetFingerGestures(release: true);
+    _handFilterX.reset();
+    _handFilterY.reset();
     if (mounted) {
       setState(() {
         _status = 'Camera idle';
@@ -318,6 +404,99 @@ class _CamBoardPageState extends State<CamBoardPage> {
     return boundary.toImage(pixelRatio: scale);
   }
 
+  Future<void> _warmHandTracker() async {
+    if (_handTracker.ready || _handLoading) return;
+    if (!mounted) return;
+    setState(() {
+      _handLoading = true;
+      _handError = null;
+    });
+    final ok = await _handTracker.ensure();
+    if (!mounted) return;
+    setState(() {
+      _handLoading = false;
+      _handError = ok ? null : (_handTracker.error ?? 'Hand model failed to load');
+    });
+  }
+
+  void _resetFingerGestures({bool release = false}) {
+    if (release && _fingerDragging) {
+      _fingerDragging = false;
+      unawaited(_setFingerButton(false));
+    }
+    _fingerDragging = false;
+    _fingerPinchStarted = null;
+    _fingerWasRightPinch = false;
+  }
+
+  Future<void> _setFingerButton(bool down) async {
+    try {
+      await _control.invoke(down ? 'pointer.down' : 'pointer.up', <String, dynamic>{'button': 'left'});
+      _controlErrorShown = false;
+    } catch (error) {
+      _handleControlError(error);
+    }
+  }
+
+  Future<void> _fingerClick(String button) async {
+    try {
+      await _control.invoke('pointer.click', <String, dynamic>{'button': button});
+      _controlErrorShown = false;
+      if (button == 'left' && _settings.clickSound) SystemSound.play(SystemSoundType.click);
+    } catch (error) {
+      _handleControlError(error);
+    }
+  }
+
+  Future<void> _moveFingerPointer(Offset point) async {
+    try {
+      await _control.invoke('pointer.move', <String, dynamic>{'x': point.dx.clamp(0.0, 1.0), 'y': point.dy.clamp(0.0, 1.0)});
+      _controlErrorShown = false;
+    } catch (error) {
+      _handleControlError(error);
+    }
+  }
+
+  void _handleFingerGestures(HandDetection? hand, Offset? point, double now, bool insideBoard) {
+    final active = hand != null && _settings.livePointer && _settings.mode == 'Track' && !_calibrating && insideBoard && point != null;
+    if (!active) {
+      _resetFingerGestures(release: true);
+      return;
+    }
+    final gesture = detectHandGesture(hand);
+    if (gesture.leftPinch) {
+      if (_fingerPinchStarted == null) {
+        _fingerPinchStarted = now;
+      } else if (!_fingerDragging && now - _fingerPinchStarted! >= 0.6) {
+        _fingerDragging = true;
+        unawaited(_setFingerButton(true));
+      }
+    } else if (_fingerPinchStarted != null) {
+      if (_fingerDragging) {
+        _fingerDragging = false;
+        unawaited(_setFingerButton(false));
+      } else if (now - _fingerLastClick >= 0.3) {
+        _fingerLastClick = now;
+        unawaited(_fingerClick('left'));
+      }
+      _fingerPinchStarted = null;
+    } else {
+      _fingerPinchStarted = null;
+    }
+    if (gesture.rightPinch && !_fingerWasRightPinch && now - _fingerLastRight >= 0.3) {
+      _fingerLastRight = now;
+      unawaited(_fingerClick('right'));
+    }
+    _fingerWasRightPinch = gesture.rightPinch;
+    if (gesture.openPalm && now - _fingerLastScroll >= 0.3) {
+      _fingerLastScroll = now;
+      unawaited(_performScroll(100));
+    } else if (gesture.closedFist && now - _fingerLastScroll >= 0.3) {
+      _fingerLastScroll = now;
+      unawaited(_performScroll(-100));
+    }
+  }
+
   Future<void> _processFrame() async {
     if (_busy || _settings.paused || _stream == null) return;
     _busy = true;
@@ -333,18 +512,40 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _lastRgba = rgba;
       _lastFrameWidth = _frameWidth;
       _lastFrameHeight = _frameHeight;
-      final roi = _tracker.gate.lost ? null : _tracker.gate.roi();
-      final result = _tracker.detect(rgba, _frameWidth, _frameHeight, roi: roi);
+      final now = DateTime.now().millisecondsSinceEpoch / 1000;
       Offset? mapped;
-      if (result != null) {
-        final point = result.smoothed;
-        mapped = Offset(point.dx / _frameWidth, point.dy / _frameHeight);
-        if (_settings.latencyMs > 0) {
-          final velocity = Offset(result.velocity.dx / _frameWidth, result.velocity.dy / _frameHeight);
-          mapped = predictPoint(mapped, velocity, _settings.latencyMs);
-          mapped = Offset(mapped.dx.clamp(0.0, 1.0).toDouble(), mapped.dy.clamp(0.0, 1.0).toDouble());
+      double confidence = 0;
+      HandDetection? hand;
+      if (_useFinger) {
+        if (_handTracker.ready) {
+          hand = await _handTracker.detect(rgba, _frameWidth, _frameHeight, now * 1000);
+        } else if (_handError == null && !_handLoading) {
+          unawaited(_warmHandTracker());
+        }
+        if (hand != null) {
+          final tip = hand.tip;
+          mapped = Offset(_handFilterX.filter(tip.x, now), _handFilterY.filter(tip.y, now));
+          if (_settings.latencyMs > 0) {
+            mapped = predictPoint(mapped, Offset(_handFilterX.velocity, _handFilterY.velocity), _settings.latencyMs);
+            mapped = Offset(mapped.dx.clamp(0.0, 1.0).toDouble(), mapped.dy.clamp(0.0, 1.0).toDouble());
+          }
+          confidence = hand.confidence;
+        }
+      } else {
+        final roi = _tracker.gate.lost ? null : _tracker.gate.roi();
+        final result = _tracker.detect(rgba, _frameWidth, _frameHeight, roi: roi);
+        if (result != null) {
+          final point = result.smoothed;
+          mapped = Offset(point.dx / _frameWidth, point.dy / _frameHeight);
+          if (_settings.latencyMs > 0) {
+            final velocity = Offset(result.velocity.dx / _frameWidth, result.velocity.dy / _frameHeight);
+            mapped = predictPoint(mapped, velocity, _settings.latencyMs);
+            mapped = Offset(mapped.dx.clamp(0.0, 1.0).toDouble(), mapped.dy.clamp(0.0, 1.0).toDouble());
+          }
+          confidence = result.confidence;
         }
       }
+      final rawInside = mapped != null && mapped.dx >= 0 && mapped.dx <= 1 && mapped.dy >= 0 && mapped.dy <= 1;
       Offset? boardPoint;
       if (mapped != null) {
         boardPoint = _homography == null ? mapped : _homography!.apply(mapped);
@@ -353,18 +554,30 @@ class _CamBoardPageState extends State<CamBoardPage> {
           boardPoint = null;
         }
       }
-      final now = DateTime.now().millisecondsSinceEpoch / 1000;
+      final insideBoard = rawInside && boardPoint != null;
       final instFps = _lastFrameAt == 0 ? 0.0 : 1 / (now - _lastFrameAt).clamp(1e-3, 1.0);
       _lastFrameAt = now;
       _fps = _fps == 0 ? instFps : _fps * 0.9 + instFps * 0.1;
       if (_settings.tool != 'laser') _laserPoint = null;
+      final handError = _handTracker.error;
       if (!mounted) return;
       setState(() {
         _markerRaw = mapped;
         _markerMapped = boardPoint;
-        _confidence = result?.confidence ?? 0;
+        _confidence = confidence;
+        if (_useFinger && _handError != handError) _handError = handError;
+        if (_useFinger && _activeStroke != null && (hand == null || boardPoint == null)) _activeStroke = null;
         _revision++;
       });
+      if (_useFinger && hand != null && boardPoint != null && _settings.livePointer && !_calibrating) {
+        if (now - _fingerLastPointerSent >= 0.016) {
+          _fingerLastPointerSent = now;
+          unawaited(_moveFingerPointer(boardPoint));
+        }
+      } else {
+        _fingerLastPointerSent = 0;
+      }
+      _handleFingerGestures(hand, boardPoint, now, insideBoard);
       if (boardPoint != null) _handleMode(boardPoint);
       _updateDwell(boardPoint);
     } finally {
@@ -530,6 +743,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _setMode(String mode) {
+    _resetFingerGestures(release: true);
+    _handFilterX.reset();
+    _handFilterY.reset();
     setState(() {
       _settings.mode = mode;
       _activeStroke = null;
@@ -538,15 +754,20 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _dwellAnchor = null;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _togglePause() {
+    _resetFingerGestures(release: true);
+    _handFilterX.reset();
+    _handFilterY.reset();
     setState(() {
       _settings.paused = !_settings.paused;
       _dwellProgress = 0;
       _dwellAnchor = null;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _switchPage(int delta) {
@@ -560,6 +781,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _revision++;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _newPage() {
@@ -572,6 +794,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _revision++;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _undo() {
@@ -582,6 +805,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _revision++;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _redoStroke() {
@@ -591,6 +815,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _revision++;
     });
     _persist();
+    _notifyToolbar();
   }
 
   void _clearStrokes() {
@@ -602,6 +827,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       _revision++;
     });
     _persist();
+    _notifyToolbar();
   }
 
   Future<Directory> _downloadsDirectory() async {
@@ -652,17 +878,27 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _applyTargetPreset(String name) {
-    final target = name == 'custom' ? _settings.target : MarkerTarget.preset(name);
+    _resetFingerGestures(release: true);
+    _handFilterX.reset();
+    _handFilterY.reset();
+    final target = name == 'custom'
+        ? _settings.target
+        : name == 'finger'
+            ? MarkerTarget.finger
+            : MarkerTarget.preset(name);
     setState(() {
       _settings.target = target;
       _tracker.target = target;
+      _activeStroke = null;
     });
     _persist();
+    if (name == 'finger') unawaited(_warmHandTracker());
   }
 
-  String get _selectedTargetName => MarkerTarget.presets.any((target) => target.name == _settings.target.name)
-      ? _settings.target.name
-      : 'custom';
+  String get _selectedTargetName {
+    if (_settings.target.name == 'finger') return 'finger';
+    return MarkerTarget.presets.any((target) => target.name == _settings.target.name) ? _settings.target.name : 'custom';
+  }
 
   Future<void> _runControl(String action, [Map<String, dynamic>? args]) async {
     try {
@@ -677,8 +913,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Future<void> _windowAction(String method) async {
     try {
       await _windowChannel.invokeMethod<void>(method);
-    } catch (_) {
-    }
+    } catch (_) {}
   }
 
   Future<void> _onBoardTap(TapDownDetails details, Size size) async {
@@ -703,6 +938,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _toggleCalibration() {
+    _resetFingerGestures(release: true);
     if (_calibrating) {
       setState(() {
         _calibrating = false;
@@ -782,12 +1018,16 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 240;
         final wide = constraints.maxWidth >= 1040;
         return _shortcuts(
           Scaffold(
-            appBar: compact ? null : _appBar(context),
-            body: compact ? _compactBody(context) : _desktopBody(context, wide),
+            appBar: _appBar(context),
+            body: Column(
+              children: <Widget>[
+                if (!_fullscreen && _updateMessage != null) _updateBanner(),
+                Expanded(child: _desktopBody(context, wide)),
+              ],
+            ),
           ),
         );
       },
@@ -833,9 +1073,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
           IconButton(tooltip: 'Help', icon: const Icon(Icons.help_outline), onPressed: _openHelp),
           IconButton(tooltip: 'Settings', icon: const Icon(Icons.settings_outlined), onPressed: _openSettings),
           IconButton(
-            tooltip: 'Compact toolbar',
+            tooltip: 'Minimize to floating toolbar',
             icon: const Icon(Icons.minimize),
-            onPressed: () => _windowAction('compact'),
+            onPressed: () => _windowAction('minimize'),
           ),
           const SizedBox(width: 6),
         ],
@@ -987,8 +1227,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             Text('${_settings.mode} mode', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-            if (_settings.paused)
-              const Chip(avatar: Icon(Icons.pause, size: 16), label: Text('Paused')),
+            if (_settings.paused) const Chip(avatar: Icon(Icons.pause, size: 16), label: Text('Paused')),
             FilledButton.icon(
               onPressed: _detectBoard,
               icon: const Icon(Icons.auto_awesome, size: 18),
@@ -1135,9 +1374,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       child: _trackingPreview(),
                     ),
                     Container(
-                      color: _settings.underlay
-                          ? Colors.white.withValues(alpha: 0.58)
-                          : const Color(0xFFFBFCFE),
+                      color: _settings.underlay ? Colors.white.withValues(alpha: 0.58) : const Color(0xFFFBFCFE),
                     ),
                     CustomPaint(
                       painter: InkPainter(
@@ -1263,7 +1500,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Widget _cameraCard(BuildContext context) {
     final ids = <String>['', ..._devices.map((device) => device.deviceId)];
     final selected = ids.contains(_settings.cameraId) ? _settings.cameraId : '';
-    final targetNames = <String>['custom', ...MarkerTarget.presets.map((target) => target.name)];
+    final targetNames = <String>['finger', 'custom', ...MarkerTarget.presets.map((target) => target.name)];
     return _card(
       title: 'Camera',
       icon: Icons.videocam_outlined,
@@ -1348,7 +1585,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
                   for (final name in targetNames)
                     DropdownMenuItem<String>(
                       value: name,
-                      child: Text(name == 'custom' ? 'Custom (hue ${_settings.target.hue.round()}°)' : name),
+                      child: Text(name == 'custom'
+                          ? 'Custom (hue ${_settings.target.hue.round()}°)'
+                          : name == 'finger'
+                              ? 'Finger (AI hand)'
+                              : name),
                     ),
                 ],
                 onChanged: (value) {
@@ -1356,9 +1597,23 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 },
               ),
             ),
-            OutlinedButton(onPressed: _learnColor, child: const Text('Learn color')),
+            OutlinedButton(onPressed: _useFinger ? null : _learnColor, child: const Text('Learn color')),
           ],
         ),
+        if (_useFinger)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              _handError != null
+                  ? 'Hand model error: $_handError'
+                  : _handLoading
+                      ? 'Loading hand model…'
+                      : _handTracker.ready
+                          ? (_confidence > 0 ? 'Hand model ready · tracking hand' : 'Hand model ready · show your hand')
+                          : 'Hand model starts with the camera',
+              style: TextStyle(fontSize: 11, color: _handError != null ? const Color(0xFFB42318) : const Color(0xFF475467)),
+            ),
+          ),
       ],
     );
   }
@@ -1491,91 +1746,6 @@ class _CamBoardPageState extends State<CamBoardPage> {
         child: Text(label, style: const TextStyle(fontSize: 12)),
       );
 
-  Widget _compactBody(BuildContext context) {
-    return SafeArea(
-      child: Container(
-        color: const Color(0xFFF7F9FC),
-        child: Column(
-          children: <Widget>[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: const BoxDecoration(color: Color(0xFF2457D6)),
-              child: Row(
-                children: <Widget>[
-                  const Icon(Icons.videocam_outlined, color: Colors.white, size: 17),
-                  const Spacer(),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => _windowAction('restore'),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(Icons.open_in_full, color: Colors.white, size: 15),
-                          SizedBox(width: 4),
-                          Text('Restore', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(height: 84, child: _trackingPreview()),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Column(
-                  children: <Widget>[
-                    for (final mode in _modes) _compactModeButton(mode),
-                    const Divider(height: 12),
-                    _compactAction(Icons.undo, 'Undo', _undo),
-                    _compactAction(Icons.redo, 'Redo', _redoStroke),
-                    _compactAction(Icons.auto_fix_normal, 'Clear', _clearStrokes),
-                    _compactAction(Icons.image_outlined, 'Save PNG', _exportBoard),
-                    _compactAction(Icons.chevron_left, 'Prev page', () => _switchPage(-1)),
-                    _compactAction(Icons.chevron_right, 'Next page', () => _switchPage(1)),
-                    _compactAction(_settings.paused ? Icons.play_arrow : Icons.pause, _settings.paused ? 'Resume' : 'Pause', _togglePause),
-                    _compactAction(Icons.settings_outlined, 'Settings', _openSettings),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _compactModeButton(String mode) {
-    final selected = _settings.mode == mode;
-    return InkWell(
-      onTap: () => _setMode(mode),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        color: selected ? const Color(0xFF2457D6) : Colors.transparent,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Icon(_modeIcon(mode), size: 16, color: selected ? Colors.white : const Color(0xFF475467)),
-            const SizedBox(width: 4),
-            Text(mode, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: selected ? Colors.white : const Color(0xFF475467))),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _compactAction(IconData icon, String tooltip, VoidCallback onTap) => IconButton(
-        tooltip: tooltip,
-        icon: Icon(icon, size: 19),
-        padding: const EdgeInsets.all(6),
-        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-        onPressed: onTap,
-      );
-
   Future<void> _openHelp() async {
     await showDialog<void>(
       context: context,
@@ -1589,7 +1759,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
               children: const <Widget>[
                 Text('Modes', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
-                Text('Track follows the marker. Draw paints with the selected tool. Erase removes nearby strokes. Click dwells on the board to click. Scroll dwells near the top or bottom edge to scroll.'),
+                Text(
+                    'Track follows the marker. Draw paints with the selected tool. Erase removes nearby strokes. Click dwells on the board to click. Scroll dwells near the top or bottom edge to scroll.'),
                 SizedBox(height: 12),
                 Text('Shortcuts', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
@@ -1602,6 +1773,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Offline', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text('Camera, tracking, drawing, calibration and Windows device control all run locally. Optional AI detection talks only to the local Ollama URL configured in Settings.'),
+                SizedBox(height: 12),
+                Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
+                SizedBox(height: 4),
+                Text(
+                    'Uses the bundled MediaPipe hand model. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down.'),
               ],
             ),
           ),
@@ -1612,6 +1788,60 @@ class _CamBoardPageState extends State<CamBoardPage> {
       ),
     );
   }
+
+  Future<void> _checkForUpdates() async {
+    try {
+      final result = await UpdateManager.checkAndDownload(
+        onStatus: (message) {
+          if (mounted) setState(() => _updateMessage = message);
+        },
+      );
+      if (!mounted) return;
+      if (result != null) {
+        final kb = (result.totalBytes / 1024).round();
+        setState(() {
+          _pendingUpdate = result;
+          _updateMessage = 'Update ready: ${result.changedFiles} changed file(s), $kb KB. Restart to finish.';
+        });
+      } else if (_pendingUpdate == null) {
+        setState(() => _updateMessage = null);
+      }
+    } catch (_) {
+      if (mounted && _pendingUpdate == null) setState(() => _updateMessage = null);
+    }
+  }
+
+  Future<void> _restartForUpdate() async {
+    final update = _pendingUpdate;
+    if (update == null || _restartingUpdate) return;
+    setState(() => _restartingUpdate = true);
+    try {
+      await UpdateManager.restartAndApply(update);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _restartingUpdate = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Update restart failed: $error')));
+    }
+  }
+
+  Widget _updateBanner() => Material(
+        color: const Color(0xFFEAF0FF),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: <Widget>[
+              const Icon(Icons.system_update_alt, color: Color(0xFF2457D6)),
+              const SizedBox(width: 10),
+              Expanded(child: Text(_updateMessage ?? '')),
+              if (_pendingUpdate != null)
+                FilledButton(
+                  onPressed: _restartingUpdate ? null : _restartForUpdate,
+                  child: Text(_restartingUpdate ? 'Restarting…' : 'Restart & update'),
+                ),
+            ],
+          ),
+        ),
+      );
 
   Future<void> _openSettings() async {
     final draft = AppSettings.fromJson(Map<String, dynamic>.from(_settings.toJson()));
@@ -1798,6 +2028,14 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       label: '${(draft.gridSize * 100).round()}%',
                       onChanged: (value) => setDialogState(() => draft.gridSize = (value * 100).round() / 100),
                     ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Move cursor with finger target'),
+                      subtitle: const Text('Track mode: pinch click/drag, palm/fist scroll'),
+                      value: draft.livePointer,
+                      onChanged: (value) => setDialogState(() => draft.livePointer = value),
+                    ),
                     const Divider(height: 28),
                     SwitchListTile(
                       dense: true,
@@ -1841,6 +2079,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   @override
   void dispose() {
+    _windowChannel.setMethodCallHandler(null);
+    _resetFingerGestures(release: true);
+    unawaited(_handTracker.dispose());
     _pipeline?.cancel();
     _stream?.getTracks().forEach((track) => track.stop());
     _stream?.dispose();

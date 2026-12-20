@@ -2,9 +2,15 @@
 
 #include <flutter_windows.h>
 
+#include <algorithm>
 #include <optional>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+constexpr UINT kShowToolbarMessage = WM_APP + 1;
+}
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -36,17 +42,7 @@ bool FlutterWindow::OnCreate() {
   window_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
-                 result) {
-        if (call.method_name() == "restore") {
-          RestoreFromCompact();
-          result->Success();
-        } else if (call.method_name() == "compact") {
-          EnterCompactMode();
-          result->Success();
-        } else {
-          result->NotImplemented();
-        }
-      });
+                 result) { HandleWindowCall(call, std::move(result)); });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -61,6 +57,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  toolbar_.reset();
   window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -69,115 +66,173 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
-void FlutterWindow::EnterCompactMode() {
-  if (compact_) {
+void FlutterWindow::CreateToolbar() {
+  if (toolbar_) {
     return;
   }
 
-  HWND hwnd = GetHandle();
-  if (!hwnd) {
+  flutter::DartProject toolbar_project(L"data");
+  toolbar_project.set_dart_entrypoint("toolbarMain");
+  toolbar_ = std::make_unique<ToolbarWindow>(
+      toolbar_project,
+      [this](const std::string& method,
+             const flutter::EncodableMap& arguments) {
+        HandleToolbarCall(method, arguments);
+      });
+
+  if (!toolbar_->Create(L"CamBoard Toolbar", Point(0, 0), Size(96, 640))) {
+    toolbar_.reset();
     return;
   }
 
-  saved_placement_.length = sizeof(WINDOWPLACEMENT);
-  if (!GetWindowPlacement(hwnd, &saved_placement_)) {
-    saved_placement_ = {};
+  PositionToolbar();
+  if (toolbar_state_) {
+    toolbar_->SetState(*toolbar_state_);
+  }
+}
+
+void FlutterWindow::ShowToolbar() {
+  CreateToolbar();
+  if (!toolbar_) {
+    return;
+  }
+  PositionToolbar();
+  toolbar_->Show();
+}
+
+void FlutterWindow::HideToolbar() {
+  if (toolbar_ && toolbar_->GetHandle()) {
+    ShowWindow(toolbar_->GetHandle(), SW_HIDE);
+  }
+}
+
+void FlutterWindow::PositionToolbar() {
+  if (!toolbar_ || !toolbar_->GetHandle()) {
     return;
   }
 
-  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  HMONITOR monitor =
+      MonitorFromWindow(GetHandle(), MONITOR_DEFAULTTONEAREST);
   MONITORINFO monitor_info = {};
   monitor_info.cbSize = sizeof(MONITORINFO);
-  if (!GetMonitorInfo(monitor, &monitor_info)) {
-    saved_placement_ = {};
+  if (!monitor || !GetMonitorInfo(monitor, &monitor_info)) {
     return;
   }
 
-  UINT dpi = FlutterDesktopGetDpiForMonitor(
-      MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   if (dpi == 0) {
     dpi = 96;
   }
 
-  const int width = MulDiv(144, dpi, 96);
+  const int margin = MulDiv(12, dpi, 96);
+  int width = MulDiv(96, dpi, 96);
   int height = MulDiv(640, dpi, 96);
+  const int work_width =
+      monitor_info.rcWork.right - monitor_info.rcWork.left;
   const int work_height =
       monitor_info.rcWork.bottom - monitor_info.rcWork.top;
-  const int margin = MulDiv(12, dpi, 96);
-  if (height > work_height - margin * 2) {
-    height = work_height - margin * 2;
+  const int max_width =
+      std::max(MulDiv(72, dpi, 96), work_width - margin * 2);
+  const int max_height =
+      std::max(MulDiv(240, dpi, 96), work_height - margin * 2);
+  if (width > max_width) {
+    width = max_width;
   }
-  const int x = monitor_info.rcWork.left + margin;
-  const int y = monitor_info.rcWork.top +
-                (work_height - height) / 2;
+  if (height > max_height) {
+    height = max_height;
+  }
 
-  compact_ = true;
-  SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height,
-               SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-  ShowWindow(hwnd, SW_SHOWNORMAL);
-  SetForegroundWindow(hwnd);
+  const int x = monitor_info.rcWork.left + margin;
+  const int y =
+      monitor_info.rcWork.top + std::max(0, (work_height - height) / 2);
+  toolbar_->PlacePhysical(x, y, width, height);
 }
 
-void FlutterWindow::RestoreFromCompact() {
-  if (!compact_) {
-    return;
-  }
-
+void FlutterWindow::RestoreMainWindow() {
   HWND hwnd = GetHandle();
   if (!hwnd) {
     return;
   }
-
-  compact_ = false;
-  SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  if (saved_placement_.length != 0) {
-    SetWindowPlacement(hwnd, &saved_placement_);
-    const int show_command =
-        saved_placement_.showCmd == SW_SHOWMINIMIZED
-            ? SW_RESTORE
-            : saved_placement_.showCmd;
-    ShowWindow(hwnd, show_command);
-  } else {
+  if (IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ShowWindow(hwnd, SW_SHOW);
   }
-  saved_placement_ = {};
+  HideToolbar();
   SetForegroundWindow(hwnd);
+}
+
+void FlutterWindow::MinimizeMainWindow() {
+  HWND hwnd = GetHandle();
+  if (hwnd) {
+    ShowWindow(hwnd, SW_MINIMIZE);
+    if (IsIconic(hwnd)) {
+      PostMessage(hwnd, kShowToolbarMessage, 0, 0);
+    }
+  }
+}
+
+void FlutterWindow::HandleWindowCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (call.method_name() == "minimize" ||
+      call.method_name() == "compact") {
+    MinimizeMainWindow();
+    result->Success();
+  } else if (call.method_name() == "restore") {
+    RestoreMainWindow();
+    result->Success();
+  } else if (call.method_name() == "toolbarState" && call.arguments()) {
+    toolbar_state_ = *call.arguments();
+    if (toolbar_) {
+      toolbar_->SetState(*toolbar_state_);
+    }
+    result->Success();
+  } else {
+    result->NotImplemented();
+  }
+}
+
+void FlutterWindow::HandleToolbarCall(
+    const std::string& method, const flutter::EncodableMap& arguments) {
+  if (method == "toolbarReady") {
+    if (window_channel_) {
+      window_channel_->InvokeMethod("toolbarReady", nullptr);
+    }
+    return;
+  }
+  if (method != "command") {
+    return;
+  }
+
+  std::string action;
+  const auto action_it =
+      arguments.find(flutter::EncodableValue(std::string("action")));
+  if (action_it != arguments.end()) {
+    const auto* value = std::get_if<std::string>(&action_it->second);
+    if (value) {
+      action = *value;
+    }
+  }
+
+  if (action == "restoreMain") {
+    RestoreMainWindow();
+    return;
+  }
+  if (action == "minimizeMain") {
+    MinimizeMainWindow();
+    return;
+  }
+  if (window_channel_) {
+    window_channel_->InvokeMethod(
+        "command", std::make_unique<flutter::EncodableValue>(arguments));
+  }
 }
 
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == WM_SYSCOMMAND) {
-    const WPARAM command = wparam & 0xFFF0;
-    if (command == SC_MINIMIZE) {
-      EnterCompactMode();
-      return 0;
-    }
-    if (compact_ && (command == SC_RESTORE || command == SC_MAXIMIZE)) {
-      RestoreFromCompact();
-      return 0;
-    }
-  }
-
-  if (message == WM_SIZE && wparam == SIZE_MINIMIZED && !compact_) {
-    EnterCompactMode();
-    return 0;
-  }
-
-  if (message == WM_GETMINMAXINFO && compact_) {
-    UINT dpi = FlutterDesktopGetDpiForMonitor(
-        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-    if (dpi == 0) {
-      dpi = 96;
-    }
-    auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-    info->ptMinTrackSize.x = MulDiv(104, dpi, 96);
-    info->ptMinTrackSize.y = MulDiv(420, dpi, 96);
-    return 0;
-  }
-
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -189,6 +244,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      if (wparam == SIZE_MINIMIZED) {
+        PostMessage(hwnd, kShowToolbarMessage, 0, 0);
+      } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
+        HideToolbar();
+      }
+      break;
+    case kShowToolbarMessage:
+      if (IsIconic(hwnd)) {
+        ShowToolbar();
+      }
+      return 0;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

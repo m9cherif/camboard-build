@@ -134,8 +134,8 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+  HWND window = CreateWindowEx(
+      GetWindowExStyle(), window_class, title.c_str(), GetWindowStyle(),
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -150,7 +150,19 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWMAXIMIZED);
+  return ShowWindow(window_handle_, GetShowCommand());
+}
+
+DWORD Win32Window::GetWindowStyle() const {
+  return WS_OVERLAPPEDWINDOW;
+}
+
+DWORD Win32Window::GetWindowExStyle() const {
+  return 0;
+}
+
+int Win32Window::GetShowCommand() const {
+  return SW_SHOWMAXIMIZED;
 }
 
 // static

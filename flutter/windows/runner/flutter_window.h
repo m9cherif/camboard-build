@@ -7,10 +7,13 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
+#include <optional>
+#include <string>
 
+#include "toolbar_window.h"
 #include "win32_window.h"
 
-// A window that does nothing but host a Flutter view.
+// A window that hosts the main Flutter view and its floating toolbar.
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
@@ -33,11 +36,21 @@ class FlutterWindow : public Win32Window {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
-  bool compact_ = false;
-  WINDOWPLACEMENT saved_placement_ = {};
 
-  void EnterCompactMode();
-  void RestoreFromCompact();
+  std::unique_ptr<ToolbarWindow> toolbar_;
+  std::optional<flutter::EncodableValue> toolbar_state_;
+
+  void HandleWindowCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void HandleToolbarCall(const std::string& method,
+                         const flutter::EncodableMap& arguments);
+  void CreateToolbar();
+  void ShowToolbar();
+  void HideToolbar();
+  void PositionToolbar();
+  void RestoreMainWindow();
+  void MinimizeMainWindow();
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
