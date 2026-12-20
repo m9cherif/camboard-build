@@ -2,8 +2,6 @@
 
 #include <flutter_windows.h>
 
-#include "flutter/generated_plugin_registrant.h"
-
 ToolbarWindow::ToolbarWindow(const flutter::DartProject& project,
                              Callback callback)
     : project_(project), callback_(std::move(callback)) {}
@@ -35,7 +33,9 @@ bool ToolbarWindow::OnCreate() {
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
   }
-  RegisterPlugins(flutter_controller_->engine());
+  // The toolbar only uses Flutter widgets and the window MethodChannel.
+  // Do not register the app plugins on this second engine: plugins such as
+  // flutter_webrtc keep process-wide state and must only be registered once.
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(

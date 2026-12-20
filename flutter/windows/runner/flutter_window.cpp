@@ -94,6 +94,9 @@ void FlutterWindow::CreateToolbar() {
 void FlutterWindow::ShowToolbar() {
   CreateToolbar();
   if (!toolbar_) {
+    // Never leave the app minimized with no way to restore it if the toolbar
+    // engine could not be created.
+    RestoreMainWindow();
     return;
   }
   PositionToolbar();
