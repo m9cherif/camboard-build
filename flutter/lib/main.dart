@@ -13,9 +13,11 @@ import 'ai.dart';
 import 'board_painter.dart';
 import 'device_bridge.dart';
 import 'hand_tracker.dart';
+import 'nvidia_assistant.dart';
 import 'homography.dart';
 import 'precision.dart';
 import 'settings.dart';
+import 'surface_profile.dart';
 import 'touch_detector.dart';
 import 'tracker.dart';
 import 'updater.dart';
@@ -65,6 +67,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
   List<MediaDeviceInfo> _devices = <MediaDeviceInfo>[];
   Homography? _homography;
   Timer? _pipeline;
+  Timer? _cameraRetry;
+  int _cameraSession = 0;
   int _frameWidth = 1280;
   int _frameHeight = 720;
   bool _busy = false;
@@ -81,6 +85,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Stroke? _activeStroke;
   Offset? _laserPoint;
   double _fps = 0;
+  double _processMs = 0;
   double _lastFrameAt = 0;
   int _revision = 0;
   double _confidence = 0;
@@ -256,6 +261,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   Future<void> _persist() async {
     _settings.calibration = _cornerPoints;
+    _settings.calibrationProfiles = Map<String, List<Offset>>.from(_settings.calibrationProfiles);
+    if (_cornerPoints.length == 4) _settings.calibrationProfiles[_settings.surfaceMode] = List<Offset>.from(_cornerPoints);
     _settings.target = _tracker.target;
     _settings.inkColor = _inkColor.value;
     _settings.inkWidth = _inkWidth;
@@ -267,6 +274,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<void> _commitSettings(AppSettings next) async {
+    final previousMode = _settings.surfaceMode;
     _resetFingerGestures(release: true);
     _resetTouchTracking();
     next.touchSensitivity = next.touchSensitivity.clamp(0.0, 1.0).toDouble();
@@ -280,7 +288,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _applyRuntimeSettings();
     _inkColor = Color(_settings.inkColor);
     _inkWidth = _settings.inkWidth;
-    _cornerPoints = List<Offset>.from(_settings.calibration);
+    if (next.surfaceMode != previousMode) {
+      _cornerPoints = List<Offset>.from(next.calibrationProfiles[next.surfaceMode] ?? const <Offset>[]);
+      _settings.calibration = List<Offset>.from(_cornerPoints);
+    } else {
+      _cornerPoints = List<Offset>.from(_settings.calibration);
+    }
     _applyHomography();
     if (mounted) setState(() => _revision++);
     await _persist();
@@ -319,10 +332,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Future<void> _startCamera({bool facingUser = false}) async {
     try {
       await _stopCamera();
+      _cameraRetry?.cancel();
+      final session = ++_cameraSession;
       if (mounted) setState(() => _status = 'Starting camera');
       final baseVideo = <String, dynamic>{
-        'width': <String, dynamic>{'ideal': 1280},
-        'height': <String, dynamic>{'ideal': 720},
+        'width': <String, dynamic>{'ideal': _settings.cameraWidth.clamp(320, 3840)},
+        'height': <String, dynamic>{'ideal': _settings.cameraHeight.clamp(240, 2160)},
         'frameRate': <String, dynamic>{'ideal': _settings.fps.clamp(10, 60)},
       };
       final preferred = Map<String, dynamic>.from(baseVideo);
@@ -340,6 +355,16 @@ class _CamBoardPageState extends State<CamBoardPage> {
         media = await _openMedia(fallback);
       }
       _stream = media;
+      for (final track in media.getTracks()) {
+        track.onEnded = () {
+          if (!mounted || _stream != media || session != _cameraSession) return;
+          setState(() => _status = 'Camera disconnected; retrying…');
+          _cameraRetry?.cancel();
+          _cameraRetry = Timer(const Duration(seconds: 2), () {
+            if (mounted && _stream == media) unawaited(_startCamera(facingUser: facingUser));
+          });
+        };
+      }
       _renderer.srcObject = media;
       if (!mounted) return;
       setState(() => _status = 'Camera connected');
@@ -363,6 +388,9 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   Future<void> _stopCamera() async {
+    _cameraSession++;
+    _cameraRetry?.cancel();
+    _cameraRetry = null;
     _pipeline?.cancel();
     _pipeline = null;
     _stream?.getTracks().forEach((track) => track.stop());
@@ -517,6 +545,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   Future<void> _processFrame() async {
     if (_busy || _settings.paused || _stream == null) return;
     _busy = true;
+    final stopwatch = Stopwatch()..start();
     try {
       final image = await _captureImage();
       if (image == null) return;
@@ -620,6 +649,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
       if (boardPoint != null) _handleMode(boardPoint);
       _updateDwell(boardPoint);
     } finally {
+      stopwatch.stop();
+      _processMs = stopwatch.elapsedMicroseconds / 1000;
       _busy = false;
     }
   }
@@ -1011,6 +1042,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _clearCalibration() {
     _resetTouchTracking();
+    _settings.calibrationProfiles = Map<String, List<Offset>>.from(_settings.calibrationProfiles)..remove(_settings.surfaceMode);
     setState(() {
       _cornerPoints = <Offset>[];
       _homography = null;
@@ -1512,6 +1544,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
         return const Color(0xFF16A34A);
       case TouchState.hover:
         return const Color(0xFF2457D6);
+      case TouchState.release:
+        return const Color(0xFFF59E0B);
       case TouchState.lost:
         return const Color(0xFFB42318);
     }
@@ -1523,6 +1557,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
         return Icons.touch_app;
       case TouchState.hover:
         return Icons.pan_tool_alt_outlined;
+      case TouchState.release:
+        return Icons.arrow_circle_up_outlined;
       case TouchState.lost:
         return Icons.sensors_off_outlined;
     }
@@ -1530,7 +1566,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   Widget _touchBadge({bool compact = false}) {
     final color = _touchStateColor(_touchState);
-    final label = _touchState == TouchState.touch ? 'TOUCH' : (_touchState == TouchState.hover ? 'HOVER' : 'LOST');
+    final label = _touchState == TouchState.touch ? 'TOUCH' : (_touchState == TouchState.release ? 'RELEASE' : (_touchState == TouchState.hover ? 'HOVER' : 'LOST'));
     final confidence = _touchState == TouchState.lost ? '' : ' · ${(_touchConfidence * 100).round()}%';
     return Tooltip(
       message: 'Single-camera touch estimate. HOVER is preferred whenever confidence is insufficient.',
@@ -1558,7 +1594,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFFDDE5F0))),
         child: Text(
-          'Page ${_pageIndex + 1}/${_pages.length} · ${_fps.toStringAsFixed(1)} fps · conf ${(_confidence * 100).round()}% · comp ${_settings.latencyMs.round()} ms · snap ${_settings.snap ? 'on' : 'off'}${_markerMapped == null ? '' : ' · point ${(_markerMapped!.dx * 100).toStringAsFixed(1)}%, ${(_markerMapped!.dy * 100).toStringAsFixed(1)}%'}${_useFinger ? ' · touch ${_touchState.name.toUpperCase()} ${(_touchConfidence * 100).round()}%' : ''}${_useFinger && _touchEstimate != null ? ' · bend ${_touchEstimate!.bendDegrees.round()}° · dir ${_touchEstimate!.orientationDegrees.round()}°' : ''}',
+          'Page ${_pageIndex + 1}/${_pages.length} · ${_fps.toStringAsFixed(1)} fps · frame ${_processMs.toStringAsFixed(1)} ms · conf ${(_confidence * 100).round()}% · comp ${_settings.latencyMs.round()} ms · snap ${_settings.snap ? 'on' : 'off'}${_markerMapped == null ? '' : ' · point ${(_markerMapped!.dx * 100).toStringAsFixed(1)}%, ${(_markerMapped!.dy * 100).toStringAsFixed(1)}%'}${_useFinger ? ' · touch ${_touchState.name.toUpperCase()} ${(_touchConfidence * 100).round()}%' : ''}${_useFinger && _touchEstimate != null ? ' · bend ${_touchEstimate!.bendDegrees.round()}° · dir ${_touchEstimate!.orientationDegrees.round()}°' : ''}',
           style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Color(0xFF475467)),
           overflow: TextOverflow.ellipsis,
         ),
@@ -1576,6 +1612,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
           _cameraCard(context),
           const SizedBox(height: 12),
           _detectCard(context),
+          if (_settings.showDebug) ...<Widget>[
+            const SizedBox(height: 12),
+            _mciDebugCard(context),
+          ],
           const SizedBox(height: 12),
           _controlCard(context),
         ],
@@ -1606,6 +1646,40 @@ class _CamBoardPageState extends State<CamBoardPage> {
           ),
         ),
       );
+
+  Widget _mciDebugCard(BuildContext context) {
+    final estimate = _touchEstimate;
+    String pct(double value) => '${(value * 100).round()}%';
+    return _card(
+      title: 'MCI debug',
+      icon: Icons.science_outlined,
+      children: <Widget>[
+        Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
+        Text('Surface: ${surfaceModeLabel(surfaceModeFromName(_settings.surfaceMode))} · ${surfaceTypeLabel(surfaceTypeFromName(_settings.surfaceType))}'),
+        Text('Calibration: ${_cornerPoints.length == 4 ? pct(calibrationQuality(_cornerPoints)) : 'not calibrated'}'),
+        if (estimate == null)
+          const Text('No hand estimate yet.')
+        else ...<Widget>[
+          Text('Score ${pct(estimate.score)} · pose ${estimate.indexExtended ? 'extended' : 'bent'} ${estimate.bendDegrees.round()}°'),
+          Text('Depth ${pct(estimate.depthCue)} · motion ${pct(estimate.motionCue)} · speed ${estimate.motionSpeed.toStringAsFixed(2)}'),
+          Text('Visual ${pct(estimate.visualCue)} · silhouette ${pct(estimate.silhouetteCue)} · dir ${estimate.orientationDegrees.round()}°'),
+          Text(
+              'Tip ${estimate.tipPoint == null ? '—' : '${(estimate.tipPoint!.dx * 100).toStringAsFixed(1)}%, ${(estimate.tipPoint!.dy * 100).toStringAsFixed(1)}%'} · inside ${estimate.insideBoard}'),
+          if (estimate.jump) const Text('Tracking jump rejected; touch held in HOVER.'),
+        ],
+        const SizedBox(height: 6),
+        Text('Thresholds: act ${pct(_settings.touchConfig.effectiveActivateThreshold)} / rel ${pct(_settings.touchConfig.effectiveReleaseThreshold)}',
+            style: const TextStyle(fontSize: 12, color: Color(0xFF667085))),
+        const Text('Single-camera estimate; HOVER is preferred when evidence is weak.', style: TextStyle(fontSize: 11, color: Color(0xFF667085))),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          onPressed: _exportBoard,
+          icon: const Icon(Icons.image_outlined, size: 18),
+          label: const Text('Save debug PNG'),
+        ),
+      ],
+    );
+  }
 
   Widget _cameraCard(BuildContext context) {
     final ids = <String>['', ..._devices.map((device) => device.deviceId)];
@@ -1753,6 +1827,25 @@ class _CamBoardPageState extends State<CamBoardPage> {
           ),
           const SizedBox(height: 8),
           Text('Detection: $_aiState', style: const TextStyle(fontSize: 12, color: Color(0xFF475467))),
+          if (_cornerPoints.length == 4) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+                'Calibration: ${(calibrationQuality(_cornerPoints) * 100).round()}% · ${surfaceModeLabel(surfaceModeFromName(_settings.surfaceMode))} · ${surfaceTypeLabel(surfaceTypeFromName(_settings.surfaceType))}',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF475467))),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(calibrationGuidance(surfaceModeFromName(_settings.surfaceMode), _cornerPoints), style: const TextStyle(fontSize: 11, color: Color(0xFF667085))),
+            ),
+          ],
+          if (_settings.nvidiaEnabled) ...<Widget>[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _runNvidiaDiagnosis,
+              icon: const Icon(Icons.auto_awesome, size: 18),
+              label: const Text('NVIDIA diagnose'),
+            ),
+            Text(NvidiaAssistant(endpoint: _settings.nvidiaEndpoint, model: _settings.nvidiaModel).status, style: const TextStyle(fontSize: 11, color: Color(0xFF667085))),
+          ],
           SwitchListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
@@ -1856,6 +1949,44 @@ class _CamBoardPageState extends State<CamBoardPage> {
         child: Text(label, style: const TextStyle(fontSize: 12)),
       );
 
+  Future<void> _runNvidiaDiagnosis() async {
+    if (_stream == null) {
+      _snack('Start the camera first');
+      return;
+    }
+    final assistant = NvidiaAssistant(endpoint: _settings.nvidiaEndpoint, model: _settings.nvidiaModel);
+    if (!assistant.configured) {
+      _snack(assistant.status);
+      return;
+    }
+    final image = await _captureImage(scale: 1);
+    if (image == null) {
+      _snack('Could not capture a diagnostic frame');
+      return;
+    }
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (png == null) {
+      _snack('Could not encode a diagnostic frame');
+      return;
+    }
+    _snack('Requesting NVIDIA diagnostics…');
+    final reply = await assistant.diagnose(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes));
+    if (!mounted) return;
+    if (reply == null) {
+      _snack('NVIDIA unavailable; local touch engine is unaffected');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('NVIDIA diagnostics'),
+        content: SizedBox(width: 560, child: SingleChildScrollView(child: SelectableText(reply))),
+        actions: <Widget>[FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+      ),
+    );
+  }
+
   Future<void> _openHelp() async {
     await showDialog<void>(
       context: context,
@@ -1887,12 +2018,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model with all 21 landmarks. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing and LOST ends the stroke immediately.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
                 SizedBox(height: 12),
                 Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Contact is estimated locally from finger pose/bending, depth and foreshortening, local image contrast and frame-to-frame stability, with activation/release hysteresis and consecutive-frame validation. A single camera cannot measure physical surface contact exactly; low confidence always prefers HOVER. Tune sensitivity and thresholds in Settings.'),
+                    'Contact is estimated locally from finger pose/bending, depth and foreshortening, local image contrast and frame-to-frame stability, with activation/release hysteresis and consecutive-frame validation. A single camera cannot measure physical surface contact exactly; low confidence always prefers HOVER. Tune sensitivity and thresholds, surface mode/type and debug diagnostics in Settings. Each vertical/horizontal profile keeps its own calibration.'),
               ],
             ),
           ),
@@ -1962,6 +2093,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
     final draft = AppSettings.fromJson(Map<String, dynamic>.from(_settings.toJson()));
     final baseController = TextEditingController(text: draft.ollamaBase);
     final modelController = TextEditingController(text: draft.ollamaModel);
+    final nvidiaEndpointController = TextEditingController(text: draft.nvidiaEndpoint);
+    final nvidiaModelController = TextEditingController(text: draft.nvidiaModel);
     final saved = await showDialog<AppSettings>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -2006,6 +2139,55 @@ class _CamBoardPageState extends State<CamBoardPage> {
                           },
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: draft.surfaceMode,
+                            decoration: const InputDecoration(labelText: 'Surface mode'),
+                            items: const <DropdownMenuItem<String>>[
+                              DropdownMenuItem<String>(value: 'verticalBoard', child: Text('Vertical board')),
+                              DropdownMenuItem<String>(value: 'horizontalTable', child: Text('Horizontal table')),
+                            ],
+                            onChanged: (value) => setDialogState(() => draft.surfaceMode = value ?? 'verticalBoard'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: draft.surfaceType,
+                            decoration: const InputDecoration(labelText: 'Surface type'),
+                            items: const <DropdownMenuItem<String>>[
+                              DropdownMenuItem<String>(value: 'white', child: Text('White')),
+                              DropdownMenuItem<String>(value: 'black', child: Text('Black')),
+                              DropdownMenuItem<String>(value: 'projected', child: Text('Projected')),
+                              DropdownMenuItem<String>(value: 'unknown', child: Text('Other / unknown')),
+                            ],
+                            onChanged: (value) => setDialogState(() => draft.surfaceType = value ?? 'unknown'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: '${draft.cameraWidth}x${draft.cameraHeight}',
+                      decoration: const InputDecoration(labelText: 'Camera resolution'),
+                      items: <DropdownMenuItem<String>>[
+                        for (final resolution in <String>['640x480', '1280x720', '1920x1080']) DropdownMenuItem<String>(value: resolution, child: Text(resolution)),
+                        if (!<String>['640x480', '1280x720', '1920x1080'].contains('${draft.cameraWidth}x${draft.cameraHeight}'))
+                          DropdownMenuItem<String>(value: '${draft.cameraWidth}x${draft.cameraHeight}', child: Text('${draft.cameraWidth}x${draft.cameraHeight}')),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        final parts = value.split('x');
+                        if (parts.length != 2) return;
+                        setDialogState(() {
+                          draft.cameraWidth = int.tryParse(parts[0]) ?? draft.cameraWidth;
+                          draft.cameraHeight = int.tryParse(parts[1]) ?? draft.cameraHeight;
+                        });
+                      },
                     ),
                     const SizedBox(height: 6),
                     SwitchListTile(
@@ -2197,6 +2379,14 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       label: '${(draft.touchRelease * 100).round()}%',
                       onChanged: (value) => setDialogState(() => draft.touchRelease = value),
                     ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Show MCI debug panel'),
+                      subtitle: const Text('Realtime cues, thresholds and calibration diagnostics'),
+                      value: draft.showDebug,
+                      onChanged: (value) => setDialogState(() => draft.showDebug = value),
+                    ),
                     const Divider(height: 28),
                     SwitchListTile(
                       dense: true,
@@ -2214,6 +2404,24 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       controller: modelController,
                       decoration: const InputDecoration(labelText: 'Ollama vision model'),
                     ),
+                    const Divider(height: 28),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Optional NVIDIA vision assistant'),
+                      subtitle: const Text('Diagnostics only; never used for realtime touch decisions. Requires NVIDIA_API_KEY in the launch environment or a secure proxy.'),
+                      value: draft.nvidiaEnabled,
+                      onChanged: (value) => setDialogState(() => draft.nvidiaEnabled = value),
+                    ),
+                    TextField(
+                      controller: nvidiaEndpointController,
+                      decoration: const InputDecoration(labelText: 'NVIDIA endpoint or secure proxy'),
+                    ),
+                    TextField(
+                      controller: nvidiaModelController,
+                      decoration: const InputDecoration(labelText: 'NVIDIA model'),
+                    ),
+                    Text(NvidiaAssistant(endpoint: draft.nvidiaEndpoint, model: draft.nvidiaModel).status, style: const TextStyle(fontSize: 11, color: Color(0xFF667085))),
                   ],
                 ),
               ),
@@ -2224,6 +2432,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 onPressed: () {
                   draft.ollamaBase = baseController.text.trim();
                   draft.ollamaModel = modelController.text.trim();
+                  draft.nvidiaEndpoint = nvidiaEndpointController.text.trim();
+                  draft.nvidiaModel = nvidiaModelController.text.trim();
                   Navigator.pop(dialogContext, draft);
                 },
                 child: const Text('Save'),
@@ -2235,6 +2445,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
     );
     baseController.dispose();
     modelController.dispose();
+    nvidiaEndpointController.dispose();
+    nvidiaModelController.dispose();
     if (saved != null) await _commitSettings(saved);
   }
 
@@ -2245,6 +2457,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _touchDetector.reset();
     unawaited(_handTracker.dispose());
     _pipeline?.cancel();
+    _cameraRetry?.cancel();
     _stream?.getTracks().forEach((track) => track.stop());
     _stream?.dispose();
     _renderer.dispose();

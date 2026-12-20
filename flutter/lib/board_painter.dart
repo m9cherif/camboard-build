@@ -176,8 +176,9 @@ class BoardOverlayPainter extends CustomPainter {
     if (marker != null) {
       final center = Offset(mapped!.dx * size.width, mapped!.dy * size.height);
       final touching = touchState == TouchState.touch;
+      final releasing = touchState == TouchState.release;
       final hover = touchState == null || touchState == TouchState.hover;
-      final stateColor = touching ? const Color(0xFF16A34A) : const Color(0xFF2457D6);
+      final stateColor = touching ? const Color(0xFF16A34A) : (releasing ? const Color(0xFFF59E0B) : const Color(0xFF2457D6));
       if (touching) {
         canvas.drawCircle(center, 18, Paint()..color = const Color(0x3316A34A));
         canvas.drawCircle(
@@ -188,6 +189,33 @@ class BoardOverlayPainter extends CustomPainter {
               ..style = PaintingStyle.stroke
               ..strokeWidth = 3);
         canvas.drawCircle(center, 4, Paint()..color = stateColor);
+      } else if (releasing) {
+        canvas.drawCircle(center, 16, Paint()..color = const Color(0x33F59E0B));
+        canvas.drawCircle(
+            center,
+            11,
+            Paint()
+              ..color = stateColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 3);
+        canvas.drawLine(
+            center + const Offset(0, 6),
+            center - const Offset(0, 12),
+            Paint()
+              ..color = stateColor
+              ..strokeWidth = 2);
+        canvas.drawLine(
+            center - const Offset(0, 12),
+            center - const Offset(6, 6),
+            Paint()
+              ..color = stateColor
+              ..strokeWidth = 2);
+        canvas.drawLine(
+            center - const Offset(0, 12),
+            center + const Offset(6, 6),
+            Paint()
+              ..color = stateColor
+              ..strokeWidth = 2);
       } else if (hover) {
         canvas.drawCircle(center, 14, Paint()..color = const Color(0x222457D6));
         canvas.drawCircle(
@@ -211,7 +239,7 @@ class BoardOverlayPainter extends CustomPainter {
               ..strokeWidth = 1.5);
       }
       if (touchState != null) {
-        final label = touching ? 'TOUCH' : 'HOVER';
+        final label = touching ? 'TOUCH' : (releasing ? 'RELEASE' : 'HOVER');
         final text = TextPainter(
           text: TextSpan(text: label, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
           textDirection: TextDirection.ltr,

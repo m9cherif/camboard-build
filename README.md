@@ -62,19 +62,43 @@ python -m camboard --serve --bridge-only # control bridge without camera
 
 See `python/README.md` for flags and hotkeys. Use `--dry-run` to log control actions without executing them.
 
-## Flutter app
+## Flutter Windows app
 
 ```bash
 cd flutter
 flutter pub get
 flutter analyze
 flutter test
-flutter run -d chrome    # Web
-flutter run -d windows   # Windows
-flutter run -d <android> # Android
+flutter build windows --release
 ```
 
-The app does live board detection (local + optional Ollama), calibration, marker tracking, ink, dwell click/scroll, and bridge control. The Windows app includes built-in device control through WebView2, so no Python bridge or pairing token is needed. On Android add camera permission to `android/app/src/main/AndroidManifest.xml`; on Windows enable camera privacy permission.
+The Windows app is a native Flutter desktop application: camera capture through `flutter_webrtc`, bundled MediaPipe Hand Landmarker, local MCI touch estimation, drawing/erasing, local device control, settings, and a native Win32 floating toolbar.
+
+### Offline-first operation
+
+- Camera, hand tracking, touch estimation, calibration, drawing, erasing, pointer output, settings and calibration profiles work without a network connection.
+- The MediaPipe task model is bundled under `flutter/assets/mediapipe/` and is loaded locally.
+- Optional NVIDIA diagnostics are only sent when you press **NVIDIA diagnose**; failure leaves the local engine running normally.
+- The default NVIDIA route is the server-side `web/api/nvidia.php` proxy. API keys stay on the server. Direct developer use can instead point at an API endpoint with `NVIDIA_API_KEY` in the launch environment; the key is never stored in source or settings.
+
+### MCI touch engine
+
+`flutter/lib/touch_detector.dart` estimates contact from multiple local signals instead of fingertip proximity alone:
+
+- index-finger extension, bending and orientation from all 21 landmarks;
+- depth and foreshortening trends plus temporal stability;
+- local fingertip edge/contrast and silhouette evidence that is independent of surface colour;
+- hysteresis, consecutive-frame activation and release validation, and tracking-jump rejection.
+
+States are `TOUCH`, `HOVER`, `RELEASE`, and `LOST`. Draw/Erase only act in `TOUCH`; `HOVER` moves the pointer; `RELEASE` ends a stroke after contact evidence drops; `LOST` ends it immediately. A single RGB camera cannot measure physical contact with certainty, so weak evidence always prefers `HOVER`.
+
+### Surface modes and calibration
+
+Settings include vertical-board and horizontal-table modes, white/black/unknown/projected surface types, camera resolution and frame rate. Each surface mode keeps an independent four-corner calibration profile. Calibration quality and camera-placement guidance are shown in the Board card and in the optional MCI debug panel. The existing four-point homography remains the source of camera-to-board mapping.
+
+### Windows runner notes
+
+The Windows runner uses a native Win32 toolbar window rather than a second Flutter engine, avoiding multi-engine conflicts with WebRTC/MediaPipe. Minimize moves the main window off-screen while keeping the camera and pointer pipeline alive; the toolbar restores the saved window placement.
 
 ## Device control bridge
 

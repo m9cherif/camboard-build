@@ -3,6 +3,7 @@ import 'dart:ui' show Offset;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'surface_profile.dart';
 import 'touch_detector.dart';
 import 'tracker.dart';
 
@@ -18,6 +19,14 @@ class AppSettings {
     this.scrollZone = 0.18,
     this.latencyMs = 24,
     this.fps = 30,
+    this.cameraWidth = 1280,
+    this.cameraHeight = 720,
+    this.surfaceMode = 'verticalBoard',
+    this.surfaceType = 'unknown',
+    this.showDebug = false,
+    this.nvidiaEnabled = false,
+    this.nvidiaEndpoint = 'https://camboard.chrif.net/web/api/nvidia.php',
+    this.nvidiaModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     this.snap = false,
     this.gridSize = 0.05,
     this.grid = false,
@@ -26,6 +35,7 @@ class AppSettings {
     this.inkWidth = 4,
     this.target = MarkerTarget.finger,
     this.calibration = const <Offset>[],
+    this.calibrationProfiles = const <String, List<Offset>>{},
     this.aiEnabled = false,
     this.ollamaBase = 'http://127.0.0.1:11434',
     this.ollamaModel = 'llava',
@@ -57,6 +67,14 @@ class AppSettings {
   double scrollZone;
   double latencyMs;
   int fps;
+  int cameraWidth;
+  int cameraHeight;
+  String surfaceMode;
+  String surfaceType;
+  bool showDebug;
+  bool nvidiaEnabled;
+  String nvidiaEndpoint;
+  String nvidiaModel;
   bool snap;
   double gridSize;
   bool grid;
@@ -65,6 +83,7 @@ class AppSettings {
   double inkWidth;
   MarkerTarget target;
   List<Offset> calibration;
+  Map<String, List<Offset>> calibrationProfiles;
   bool aiEnabled;
   String ollamaBase;
   String ollamaModel;
@@ -93,6 +112,8 @@ class AppSettings {
         releaseThreshold: touchRelease,
         activateFrames: touchActivationFrames,
         releaseFrames: touchReleaseFrames,
+        surfaceMode: surfaceModeFromName(surfaceMode),
+        surfaceType: surfaceTypeFromName(surfaceType),
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -106,6 +127,14 @@ class AppSettings {
         'scrollZone': scrollZone,
         'latencyMs': latencyMs,
         'fps': fps,
+        'cameraWidth': cameraWidth,
+        'cameraHeight': cameraHeight,
+        'surfaceMode': surfaceMode,
+        'surfaceType': surfaceType,
+        'showDebug': showDebug,
+        'nvidiaEnabled': nvidiaEnabled,
+        'nvidiaEndpoint': nvidiaEndpoint,
+        'nvidiaModel': nvidiaModel,
         'snap': snap,
         'gridSize': gridSize,
         'grid': grid,
@@ -114,6 +143,7 @@ class AppSettings {
         'inkWidth': inkWidth,
         'target': target.toJson(),
         'calibration': calibration.map((p) => <double>[p.dx, p.dy]).toList(),
+        'calibrationProfiles': calibrationProfiles.map((key, value) => MapEntry<String, List<List<double>>>(key, value.map((p) => <double>[p.dx, p.dy]).toList())),
         'aiEnabled': aiEnabled,
         'ollamaBase': ollamaBase,
         'ollamaModel': ollamaModel,
@@ -146,6 +176,14 @@ class AppSettings {
         scrollZone: (json['scrollZone'] as num?)?.toDouble() ?? 0.18,
         latencyMs: (json['latencyMs'] as num?)?.toDouble() ?? 24,
         fps: (json['fps'] as num?)?.toInt() ?? 30,
+        cameraWidth: (json['cameraWidth'] as num?)?.toInt() ?? 1280,
+        cameraHeight: (json['cameraHeight'] as num?)?.toInt() ?? 720,
+        surfaceMode: surfaceModeFromName(json['surfaceMode'] as String?).name,
+        surfaceType: surfaceTypeFromName(json['surfaceType'] as String?).name,
+        showDebug: json['showDebug'] as bool? ?? false,
+        nvidiaEnabled: json['nvidiaEnabled'] as bool? ?? false,
+        nvidiaEndpoint: json['nvidiaEndpoint'] as String? ?? 'https://camboard.chrif.net/web/api/nvidia.php',
+        nvidiaModel: json['nvidiaModel'] as String? ?? 'nvidia/nemotron-3.5-super-vl-120b-a12b',
         snap: json['snap'] as bool? ?? false,
         gridSize: (json['gridSize'] as num?)?.toDouble() ?? 0.05,
         grid: json['grid'] as bool? ?? false,
@@ -154,6 +192,8 @@ class AppSettings {
         inkWidth: (json['inkWidth'] as num?)?.toDouble() ?? 4,
         target: json['target'] == null ? MarkerTarget.presets.first : MarkerTarget.fromJson(json['target'] as Map<String, dynamic>),
         calibration: (json['calibration'] as List<dynamic>? ?? <dynamic>[]).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList(),
+        calibrationProfiles: ((json['calibrationProfiles'] as Map<String, dynamic>?) ?? <String, dynamic>{})
+            .map((key, value) => MapEntry<String, List<Offset>>(key, (value as List<dynamic>).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList())),
         aiEnabled: json['aiEnabled'] as bool? ?? false,
         ollamaBase: json['ollamaBase'] as String? ?? 'http://127.0.0.1:11434',
         ollamaModel: json['ollamaModel'] as String? ?? 'llava',

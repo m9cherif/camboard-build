@@ -17,8 +17,7 @@ class BoardAiProvider {
   String baseUrl;
   String model;
 
-  static String prompt(int width, int height) =>
-      'You are a precise computer-vision assistant. The image is a camera view of a projector screen or whiteboard. '
+  static String prompt(int width, int height) => 'You are a precise computer-vision assistant. The image is a camera view of a projector screen or whiteboard. '
       'Locate the four outermost corners of the board surface (not the room, walls or table). '
       'Return ONLY minified JSON of the form {"corners":[[x,y],[x,y],[x,y],[x,y]],"confidence":0-1} '
       'where x,y are pixel coordinates in a ${width}x$height image. '
@@ -61,9 +60,8 @@ class BoardAiProvider {
       'options': <String, dynamic>{'temperature': 0},
     };
     try {
-      final response = await http
-          .post(Uri.parse('$baseUrl/api/generate'), headers: <String, String>{'Content-Type': 'application/json'}, body: jsonEncode(payload))
-          .timeout(const Duration(seconds: 60));
+      final response =
+          await http.post(Uri.parse('$baseUrl/api/generate'), headers: <String, String>{'Content-Type': 'application/json'}, body: jsonEncode(payload)).timeout(const Duration(seconds: 60));
       if (response.statusCode != 200) return null;
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return parseQuad(body['response'] as String? ?? '', width, height);
@@ -118,10 +116,7 @@ class BoardAiProvider {
     }
     final maxCoord = pts.map((p) => p.dx > p.dy ? p.dx : p.dy).reduce((a, b) => a > b ? a : b);
     final normalized = maxCoord <= 1.5;
-    final scaled = pts
-        .map((p) => normalized ? p : Offset(p.dx / width, p.dy / height))
-        .map((p) => Offset(p.dx.clamp(0.0, 1.0), p.dy.clamp(0.0, 1.0)))
-        .toList();
+    final scaled = pts.map((p) => normalized ? p : Offset(p.dx / width, p.dy / height)).map((p) => Offset(p.dx.clamp(0.0, 1.0), p.dy.clamp(0.0, 1.0))).toList();
     final quad = orderQuad(scaled);
     final area = polygonArea(quad);
     if (area < 0.04 || area > 0.995) return null;
@@ -130,26 +125,46 @@ class BoardAiProvider {
 }
 
 class LocalBoardDetector {
-  /// Edge + brightness based detector used to refine or fully replace AI corners.
+  /// Edge + brightness based detector used to refine or fully replace AI
+  /// corners. Both bright boards (whiteboards/screens) and dark boards
+  /// (blackboards) are considered; the best rectangular candidate wins.
   List<Offset>? detect(Uint8List rgba, int width, int height, {int step = 4}) {
+    if (width < 8 || height < 8 || rgba.length < width * height * 4) return null;
     var sum = 0.0;
-    for (var i = 0; i < rgba.length; i += 4) {
+    var pixels = 0;
+    for (var i = 0; i + 3 < rgba.length; i += 4) {
       sum += 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+      pixels++;
     }
-    final mean = sum / (rgba.length / 4);
+    if (pixels == 0) return null;
+    final mean = sum / pixels;
+    final bright = _bounds(rgba, width, height, step, (value) => value > mean * 1.08 && value > 90);
+    final dark = _bounds(rgba, width, height, step, (value) => value < mean * 0.78 && value < 90);
+    final candidates = <List<Offset>>[if (bright != null) bright, if (dark != null) dark];
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) {
+      final areaA = polygonArea(a);
+      final areaB = polygonArea(b);
+      final scoreA = quadScore(a) * 0.75 + areaA.clamp(0.0, 1.0) * 0.25;
+      final scoreB = quadScore(b) * 0.75 + areaB.clamp(0.0, 1.0) * 0.25;
+      return scoreB.compareTo(scoreA);
+    });
+    return candidates.first;
+  }
+
+  List<Offset>? _bounds(Uint8List rgba, int width, int height, int step, bool Function(double value) accept) {
     var minX = width, minY = height, maxX = 0, maxY = 0;
     var count = 0;
     for (var y = 0; y < height; y += step) {
       for (var x = 0; x < width; x += step) {
         final i = (y * width + x) * 4;
         final value = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
-        if (value > mean * 1.08 && value > 90) {
-          if (x < minX) minX = x;
-          if (y < minY) minY = y;
-          if (x > maxX) maxX = x;
-          if (y > maxY) maxY = y;
-          count++;
-        }
+        if (!accept(value)) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        count++;
       }
     }
     if (count < 40 || maxX <= minX || maxY <= minY) return null;
@@ -160,7 +175,7 @@ class LocalBoardDetector {
       Offset(minX / width, maxY / height),
     ]);
     final area = polygonArea(quad);
-    if (area < 0.05 || area > 0.995) return null;
+    if (area < 0.05 || area > 0.97) return null;
     return quad;
   }
 }

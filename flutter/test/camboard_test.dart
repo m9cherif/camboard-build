@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:camboard/ai.dart';
 import 'package:camboard/homography.dart';
 import 'package:camboard/precision.dart';
+import 'package:camboard/settings.dart';
+import 'package:camboard/surface_profile.dart';
+import 'package:camboard/nvidia_assistant.dart';
 import 'package:camboard/touch_detector.dart';
 import 'package:camboard/hand_tracker.dart';
 import 'package:mediapipe_vision/mediapipe_vision.dart';
@@ -179,7 +182,9 @@ void main() {
       expect(feed(detector, 2).state, TouchState.touch);
 
       expect(feed(detector, 3, bent: true).state, TouchState.touch);
-      expect(feed(detector, 4, bent: true).state, TouchState.hover);
+      expect(feed(detector, 4, bent: true).state, TouchState.release);
+      expect(feed(detector, 5, bent: true).state, TouchState.release);
+      expect(feed(detector, 6, bent: true).state, TouchState.hover);
     });
 
     test('lost hand is immediate and bent or outside-board fingers hover', () {
@@ -219,6 +224,74 @@ void main() {
       expect(high.effectiveActivateThreshold, lessThan(low.effectiveActivateThreshold));
       expect(high.effectiveReleaseThreshold, lessThan(high.effectiveActivateThreshold));
       expect(low.effectiveReleaseThreshold, lessThan(low.effectiveActivateThreshold));
+    });
+  });
+  group('surface detection', () {
+    test('local detector finds a dark board on a light background', () {
+      const width = 80;
+      const height = 60;
+      final rgba = Uint8List(width * height * 4);
+      for (var y = 0; y < height; y++) {
+        for (var x = 0; x < width; x++) {
+          final inside = x >= 10 && x < 70 && y >= 8 && y < 52;
+          final value = inside ? 20 : 210;
+          final i = (y * width + x) * 4;
+          rgba[i] = value;
+          rgba[i + 1] = value;
+          rgba[i + 2] = value;
+          rgba[i + 3] = 255;
+        }
+      }
+      final quad = LocalBoardDetector().detect(rgba, width, height, step: 1);
+      expect(quad, isNotNull);
+      expect(quad!.length, 4);
+      expect(quad[0].dx, closeTo(10 / width, 0.02));
+      expect(quad[0].dy, closeTo(8 / height, 0.02));
+    });
+  });
+
+  group('settings profiles', () {
+    test('surface mode, type, resolution and calibration profiles persist', () {
+      final settings = AppSettings(
+        surfaceMode: 'horizontalTable',
+        surfaceType: 'black',
+        cameraWidth: 1920,
+        cameraHeight: 1080,
+        calibrationProfiles: <String, List<Offset>>{
+          'horizontalTable': <Offset>[const Offset(0.1, 0.1), const Offset(0.9, 0.1), const Offset(0.9, 0.9), const Offset(0.1, 0.9)],
+        },
+      );
+      final copy = AppSettings.fromJson(settings.toJson());
+      expect(copy.surfaceMode, 'horizontalTable');
+      expect(copy.surfaceType, 'black');
+      expect(copy.cameraWidth, 1920);
+      expect(copy.calibrationProfiles['horizontalTable']!.length, 4);
+    });
+  });
+
+  group('surface profile', () {
+    test('calibration quality distinguishes a usable quad', () {
+      final usable = <Offset>[const Offset(0.1, 0.1), const Offset(0.9, 0.1), const Offset(0.9, 0.85), const Offset(0.1, 0.85)];
+      final tiny = <Offset>[const Offset(0.49, 0.49), const Offset(0.51, 0.49), const Offset(0.51, 0.51), const Offset(0.49, 0.51)];
+      expect(calibrationQuality(usable), greaterThan(0.7));
+      expect(calibrationQuality(tiny), lessThan(0.3));
+      expect(calibrationGuidance(SurfaceMode.verticalBoard, usable), contains('usable'));
+    });
+
+    test('surface names round-trip to modes and types', () {
+      expect(surfaceModeFromName('horizontalTable'), SurfaceMode.horizontalTable);
+      expect(surfaceModeFromName('verticalBoard'), SurfaceMode.verticalBoard);
+      expect(surfaceTypeFromName('projected'), SurfaceType.projected);
+      expect(surfaceTypeFromName('black'), SurfaceType.black);
+      expect(surfaceTypeFromName('nonsense'), SurfaceType.unknown);
+    });
+  });
+
+  group('NVIDIA assistant', () {
+    test('parses OpenAI-compatible text responses', () {
+      const body = '{"choices":[{"message":{"content":"Surface looks white; camera sees all four corners."}}]}';
+      expect(NvidiaAssistant.parseResponse(body), contains('four corners'));
+      expect(NvidiaAssistant.parseResponse('not json'), isNull);
     });
   });
   _precisionTests();

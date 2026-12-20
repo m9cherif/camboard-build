@@ -3,8 +3,9 @@ import 'dart:typed_data';
 import 'dart:ui' show Offset;
 
 import 'hand_tracker.dart';
+import 'surface_profile.dart';
 
-enum TouchState { touch, hover, lost }
+enum TouchState { touch, hover, release, lost }
 
 class TouchConfig {
   const TouchConfig({
@@ -13,6 +14,8 @@ class TouchConfig {
     this.releaseThreshold = 0.50,
     this.activateFrames = 3,
     this.releaseFrames = 2,
+    this.surfaceMode = SurfaceMode.verticalBoard,
+    this.surfaceType = SurfaceType.unknown,
   });
 
   final double sensitivity;
@@ -20,6 +23,8 @@ class TouchConfig {
   final double releaseThreshold;
   final int activateFrames;
   final int releaseFrames;
+  final SurfaceMode surfaceMode;
+  final SurfaceType surfaceType;
 
   double get _sensitivityBias => (sensitivity.clamp(0.0, 1.0).toDouble() - 0.5) * 0.16;
 
@@ -41,8 +46,12 @@ class TouchEstimate {
     required this.bendDegrees,
     required this.orientationDegrees,
     required this.depthCue,
+    required this.motionCue,
     required this.motionSpeed,
     required this.visualCue,
+    required this.silhouetteCue,
+    required this.surfaceMode,
+    required this.surfaceType,
     required this.jump,
     this.tipPoint,
     this.mappedPoint,
@@ -56,8 +65,12 @@ class TouchEstimate {
   final double bendDegrees;
   final double orientationDegrees;
   final double depthCue;
+  final double motionCue;
   final double motionSpeed;
   final double visualCue;
+  final double silhouetteCue;
+  final SurfaceMode surfaceMode;
+  final SurfaceType surfaceType;
   final bool jump;
   final Offset? tipPoint;
   final Offset? mappedPoint;
@@ -81,6 +94,8 @@ class TouchDetector {
   Offset? _lastTip;
   double _lastTimestamp = 0;
   double _smoothedSpeed = 0;
+  double? _lastDepth;
+  int _releaseDisplayFrames = 0;
 
   TouchConfig get config => _config;
   set config(TouchConfig value) => _config = value;
@@ -92,6 +107,8 @@ class TouchDetector {
     _lastTip = null;
     _lastTimestamp = 0;
     _smoothedSpeed = 0;
+    _lastDepth = null;
+    _releaseDisplayFrames = 0;
   }
 
   TouchEstimate update({
@@ -110,8 +127,12 @@ class TouchDetector {
       bendDegrees: 180,
       orientationDegrees: 0,
       depthCue: 0,
+      motionCue: 0,
       motionSpeed: 0,
       visualCue: 0,
+      silhouetteCue: 0,
+      surfaceMode: _config.surfaceMode,
+      surfaceType: _config.surfaceType,
       jump: false,
       tipPoint: null,
       mappedPoint: mappedPoint,
@@ -158,12 +179,21 @@ class TouchDetector {
     final poseScore = (index.extension * (0.85 + (otherCurled >= 2 ? 0.15 : (otherCurled == 1 ? 0.08 : 0.0)))).clamp(0.0, 1.0).toDouble();
 
     final depth = _depthCue(posePoints, image, world, poseScale);
-    final visual = _visualCue(hand, image, rgba);
+    final analysis = _fingertipAnalysis(hand, image, rgba);
     final stability = (1 - (speed / 2.5)).clamp(0.0, 1.0).toDouble();
     final orientation = math.atan2(image[8].y - image[7].y, image[8].x - image[7].x) * 180 / math.pi;
+    final depthDelta = _lastDepth == null ? 0.0 : ((depth - _lastDepth!) / dt).clamp(-2.0, 2.0).toDouble();
+    final motionCue = (0.5 + depthDelta * 0.35).clamp(0.0, 1.0).toDouble();
+    _lastDepth = depth;
 
-    final contactCore = poseScore * (0.30 + 0.70 * depth);
-    var score = (contactCore * 0.72 + stability * 0.10 + visual * 0.18) * (0.85 + hand.confidence.clamp(0.5, 1.0) * 0.15);
+    final vertical = _config.surfaceMode == SurfaceMode.verticalBoard;
+    final depthWeight = vertical ? 0.70 : 0.55;
+    final contactCore = poseScore * ((1 - depthWeight) + depthWeight * depth);
+    final visualWeight = _config.surfaceType == SurfaceType.projected ? 0.12 : 0.16;
+    final stabilityWeight = 0.10;
+    final motionWeight = 0.08;
+    final coreWeight = 1 - visualWeight - stabilityWeight - motionWeight;
+    var score = (contactCore * coreWeight + stability * stabilityWeight + analysis.visual * visualWeight + motionCue * motionWeight) * (0.85 + hand.confidence.clamp(0.5, 1.0) * 0.15);
     final release = _config.effectiveReleaseThreshold;
     if (!insideBoard) {
       score = math.min(score * 0.35, math.max(0.0, release - 0.05));
@@ -177,6 +207,7 @@ class TouchDetector {
       _pressed = false;
       _activateCount = 0;
       _releaseCount = 0;
+      _releaseDisplayFrames = 0;
     } else {
       final activate = _config.effectiveActivateThreshold;
       if (!_pressed) {
@@ -189,6 +220,7 @@ class TouchDetector {
           _pressed = true;
           _activateCount = 0;
           _releaseCount = 0;
+          _releaseDisplayFrames = 0;
         }
       } else {
         if (score <= release) {
@@ -200,12 +232,21 @@ class TouchDetector {
           _pressed = false;
           _releaseCount = 0;
           _activateCount = 0;
+          _releaseDisplayFrames = math.max(1, _config.releaseFrames);
         }
       }
     }
 
+    TouchState state = TouchState.hover;
+    if (_pressed) {
+      state = TouchState.touch;
+    } else if (_releaseDisplayFrames > 0) {
+      state = TouchState.release;
+      _releaseDisplayFrames--;
+    }
+
     return TouchEstimate(
-      state: _pressed ? TouchState.touch : TouchState.hover,
+      state: state,
       score: score,
       confidence: score,
       insideBoard: insideBoard,
@@ -213,8 +254,12 @@ class TouchDetector {
       bendDegrees: index.bendDegrees,
       orientationDegrees: orientation,
       depthCue: depth,
+      motionCue: motionCue,
       motionSpeed: _smoothedSpeed,
-      visualCue: visual,
+      visualCue: analysis.visual,
+      silhouetteCue: analysis.silhouette,
+      surfaceMode: _config.surfaceMode,
+      surfaceType: _config.surfaceType,
       jump: jump,
       tipPoint: tipPoint,
       mappedPoint: mappedPoint,
@@ -262,15 +307,19 @@ class TouchDetector {
     return (along * 0.75 + foreshortening * 0.25).clamp(0.0, 1.0).toDouble();
   }
 
-  double _visualCue(HandDetection hand, List<_P3> image, Uint8List? rgba) {
-    if (rgba == null || rgba.length < hand.width * hand.height * 4) return 0.55;
+  ({double visual, double silhouette}) _fingertipAnalysis(HandDetection hand, List<_P3> image, Uint8List? rgba) {
+    if (rgba == null || rgba.length < hand.width * hand.height * 4) {
+      return (visual: 0.55, silhouette: 0.50);
+    }
     final tip = hand.landmarks[8];
     final cx = (tip.x * hand.width).round();
     final cy = (tip.y * hand.height).round();
     final radius = (_distance(image[0], image[9]) * 0.12).round().clamp(3, 12);
-    if (cx - radius < 0 || cy - radius < 0 || cx + radius >= hand.width || cy + radius >= hand.height) return 0.15;
+    if (cx - radius < 0 || cy - radius < 0 || cx + radius >= hand.width || cy + radius >= hand.height) {
+      return (visual: 0.15, silhouette: 0.10);
+    }
     var innerLum = 0.0, outerLum = 0.0, gradient = 0.0;
-    var innerCount = 0, outerCount = 0, gradientCount = 0;
+    var innerCount = 0, outerCount = 0, gradientCount = 0, strongEdges = 0;
     double lumAt(int x, int y) {
       final index = (y * hand.width + x) * 4;
       return rgba[index] * 0.299 + rgba[index + 1] * 0.587 + rgba[index + 2] * 0.114;
@@ -291,15 +340,22 @@ class TouchDetector {
           outerCount++;
         }
         if (x + 1 < hand.width && y + 1 < hand.height) {
-          gradient += (luminance - lumAt(x + 1, y)).abs() + (luminance - lumAt(x, y + 1)).abs();
+          final pixelGradient = (luminance - lumAt(x + 1, y)).abs() + (luminance - lumAt(x, y + 1)).abs();
+          gradient += pixelGradient;
           gradientCount += 2;
+          if (pixelGradient > 18) strongEdges++;
         }
       }
     }
-    if (innerCount == 0 || outerCount == 0 || gradientCount == 0) return 0.2;
+    if (innerCount == 0 || outerCount == 0 || gradientCount == 0) {
+      return (visual: 0.2, silhouette: 0.15);
+    }
     final edge = ((gradient / gradientCount) / 28).clamp(0.0, 1.0).toDouble();
     final contrast = (((outerLum / outerCount) - (innerLum / innerCount)).abs() / 80).clamp(0.0, 1.0).toDouble();
-    return (0.20 + edge * 0.50 + contrast * 0.30).clamp(0.0, 1.0).toDouble();
+    final edgeDensity = (strongEdges / gradientCount).clamp(0.0, 1.0).toDouble();
+    final silhouette = (edge * 0.45 + contrast * 0.25 + edgeDensity * 0.30).clamp(0.0, 1.0).toDouble();
+    final visual = (edge * 0.45 + contrast * 0.25 + silhouette * 0.30).clamp(0.0, 1.0).toDouble();
+    return (visual: visual, silhouette: silhouette);
   }
 
   double _distance(_P3 a, _P3 b) => math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
