@@ -1715,7 +1715,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       children: <Widget>[
         Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
         Text(
-            'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'index only = interact' : 'neutral'})'),
+            'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'thumb + index = interact' : 'neutral'})'),
         if (_handPose != null)
           Text(
               'Fingers: ${_handPose!.valid ? 'thumb ${_handPose!.thumb ? 'up' : 'down'} ${(_handPose!.thumbExtension * 100).round()}% · index ${_handPose!.index ? 'up' : 'down'} ${(_handPose!.indexExtension * 100).round()}% · middle ${(_handPose!.middle ? 'up' : 'down')} ${(_handPose!.middleExtension * 100).round()}% · ring ${(_handPose!.ring ? 'up' : 'down')} ${(_handPose!.ringExtension * 100).round()}% · pinky ${(_handPose!.pinky ? 'up' : 'down')} ${(_handPose!.pinkyExtension * 100).round()}%' : 'invalid landmarks'}'),
@@ -2083,7 +2083,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); an index-only hand is INTERACT (touch/draw/erase). Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. A fully open hand is TRACK ONLY (cursor tracking, no drawing); thumb + index open with the other fingers closed is INTERACT (touch/draw/erase). Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing; RELEASE confirms the lift and LOST ends the stroke immediately.'),
                 SizedBox(height: 12),
                 Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),

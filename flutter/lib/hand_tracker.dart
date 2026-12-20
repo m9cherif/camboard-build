@@ -44,6 +44,7 @@ class HandPose {
     required this.middleExtension,
     required this.ringExtension,
     required this.pinkyExtension,
+    required this.thumbSeparation,
     required this.valid,
   });
 
@@ -64,13 +65,14 @@ class HandPose {
   final double middleExtension;
   final double ringExtension;
   final double pinkyExtension;
+  final double thumbSeparation;
   final bool valid;
 }
 
 /// High-level hand intent used by the interaction layer.
 ///
-/// Fully open hand = tracking only. Index finger only = interaction (touch /
-/// draw / erase). Other hand shapes stay neutral and never start a stroke.
+/// Fully open hand = tracking only. Thumb + index open while middle/ring/pinky
+/// are closed = interaction (touch / draw / erase). Other shapes stay neutral.
 enum HandIntent { track, interact, neutral }
 
 HandIntent handIntentForPose(HandPose pose) {
@@ -119,10 +121,13 @@ HandPose detectHandGesture(HandDetection hand) {
       middleExtension: 0,
       ringExtension: 0,
       pinkyExtension: 0,
+      thumbSeparation: 0,
       valid: false,
     );
   }
+  final handScale = math.max(_pointDistance(landmarks[0], landmarks[9]), 1e-6);
   final thumbExt = _segmentExtension(landmarks, 1, 2, 3, 4);
+  final thumbSeparation = _pointDistance(landmarks[4], landmarks[5]) / handScale;
   final indexExt = _segmentExtension(landmarks, 5, 6, 7, 8);
   final middleExt = _segmentExtension(landmarks, 9, 10, 11, 12);
   final ringExt = _segmentExtension(landmarks, 13, 14, 15, 16);
@@ -131,7 +136,9 @@ HandPose detectHandGesture(HandDetection hand) {
   final middle = middleExt >= 0.58 && _tipBeyondJoint(landmarks, 9, 12, 10);
   final ring = ringExt >= 0.58 && _tipBeyondJoint(landmarks, 13, 16, 14);
   final pinky = pinkyExt >= 0.58 && _tipBeyondJoint(landmarks, 17, 20, 18);
-  final thumb = thumbExt >= 0.58 || _tipBeyondJoint(landmarks, 1, 4, 2);
+  // MediaPipe often reports the thumb as straight even when it is tucked
+  // across the palm. Use thumb/index-MCP separation to detect openness.
+  final thumb = thumbExt >= 0.58 && thumbSeparation >= 0.38;
   final scale = hand.width / 640;
   final leftThreshold = 25 * scale;
   final rightThreshold = 35 * scale;
@@ -139,7 +146,7 @@ HandPose detectHandGesture(HandDetection hand) {
   final thumbIndexDistance = _pixelDistance(landmarks[4], landmarks[8], hand.width, hand.height);
   final openPalm = thumb && index && middle && ring && pinky;
   final closedFist = !thumb && !index && !middle && !ring && !pinky;
-  final indexOnly = index && !middle && !ring && !pinky && thumbExt < 0.55;
+  final indexOnly = thumb && index && !middle && !ring && !pinky;
   final leftPinch = index && middle && indexMiddleDistance < leftThreshold;
   final rightPinch = index && thumb && thumbIndexDistance < rightThreshold;
   return HandPose(
@@ -160,6 +167,7 @@ HandPose detectHandGesture(HandDetection hand) {
     middleExtension: middleExt,
     ringExtension: ringExt,
     pinkyExtension: pinkyExt,
+    thumbSeparation: thumbSeparation,
     valid: true,
   );
 }
