@@ -117,6 +117,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
   TouchEstimate? _touchEstimate;
   double _touchConfidence = 0;
   HandIntent _handIntent = HandIntent.neutral;
+  HandPose? _handPose;
+  HandDetection? _lastHand;
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -502,6 +504,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _touchEstimate = null;
     _touchConfidence = 0;
     _handIntent = HandIntent.neutral;
+    _handPose = null;
+    _lastHand = null;
     if (clearStroke) _activeStroke = null;
   }
 
@@ -633,12 +637,15 @@ class _CamBoardPageState extends State<CamBoardPage> {
       HandIntent handIntent = HandIntent.neutral;
       if (_useFinger && hand != null) {
         final pose = detectHandGesture(hand);
+        _handPose = pose;
         handIntent = handIntentForPose(pose);
         if (previousIntent == HandIntent.interact && handIntent == HandIntent.track) {
           _resetFingerGestures(release: true);
           _activeStroke = null;
         }
       }
+      if (_useFinger && hand == null) _handPose = null;
+      _lastHand = hand;
       final interactionAllowed = handIntent == HandIntent.interact;
       _handIntent = handIntent;
       TouchEstimate? touchEstimate;
@@ -1709,6 +1716,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
         Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
         Text(
             'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'index only = interact' : 'neutral'})'),
+        if (_handPose != null)
+          Text(
+              'Fingers: ${_handPose!.valid ? 'thumb ${_handPose!.thumb ? 'up' : 'down'} ${(_handPose!.thumbExtension * 100).round()}% · index ${_handPose!.index ? 'up' : 'down'} ${(_handPose!.indexExtension * 100).round()}% · middle ${(_handPose!.middle ? 'up' : 'down')} ${(_handPose!.middleExtension * 100).round()}% · ring ${(_handPose!.ring ? 'up' : 'down')} ${(_handPose!.ringExtension * 100).round()}% · pinky ${(_handPose!.pinky ? 'up' : 'down')} ${(_handPose!.pinkyExtension * 100).round()}%' : 'invalid landmarks'}'),
+        if (_lastHand != null) Text('Hand confidence ${(_lastHand!.confidence * 100).round()}% · ${_lastHand!.width}x${_lastHand!.height}'),
         Text('Surface: ${surfaceModeLabel(surfaceModeFromName(_settings.surfaceMode))} · ${surfaceTypeLabel(surfaceTypeFromName(_settings.surfaceType))}'),
         Text('Calibration: ${_cornerPoints.length == 4 ? pct(calibrationQuality(_cornerPoints)) : 'not calibrated'}'),
         if (estimate == null)

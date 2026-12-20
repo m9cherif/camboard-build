@@ -93,6 +93,11 @@ double _segmentExtension(List<NormalizedLandmark> landmarks, int mcp, int pip, i
   return (straightness * 0.8 + outward * 0.2).clamp(0.0, 1.0).toDouble();
 }
 
+bool _tipBeyondJoint(List<NormalizedLandmark> landmarks, int mcp, int tip, int pip) {
+  final wrist = landmarks[0];
+  return _pointDistance(landmarks[tip], wrist) > _pointDistance(landmarks[pip], wrist) * 1.03;
+}
+
 HandPose detectHandGesture(HandDetection hand) {
   final landmarks = hand.landmarks;
   if (landmarks.length < 21) {
@@ -122,11 +127,11 @@ HandPose detectHandGesture(HandDetection hand) {
   final middleExt = _segmentExtension(landmarks, 9, 10, 11, 12);
   final ringExt = _segmentExtension(landmarks, 13, 14, 15, 16);
   final pinkyExt = _segmentExtension(landmarks, 17, 18, 19, 20);
-  final thumb = thumbExt >= 0.62;
-  final index = indexExt >= 0.62;
-  final middle = middleExt >= 0.62;
-  final ring = ringExt >= 0.62;
-  final pinky = pinkyExt >= 0.62;
+  final index = indexExt >= 0.58 && _tipBeyondJoint(landmarks, 5, 8, 6);
+  final middle = middleExt >= 0.58 && _tipBeyondJoint(landmarks, 9, 12, 10);
+  final ring = ringExt >= 0.58 && _tipBeyondJoint(landmarks, 13, 16, 14);
+  final pinky = pinkyExt >= 0.58 && _tipBeyondJoint(landmarks, 17, 20, 18);
+  final thumb = thumbExt >= 0.58 || _tipBeyondJoint(landmarks, 1, 4, 2);
   final scale = hand.width / 640;
   final leftThreshold = 25 * scale;
   final rightThreshold = 35 * scale;
