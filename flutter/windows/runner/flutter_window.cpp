@@ -165,6 +165,18 @@ void FlutterWindow::RestoreMainWindow() {
   SetForegroundWindow(hwnd);
 }
 
+void FlutterWindow::NotifyWindowState(bool minimized) {
+  if (!window_channel_) {
+    return;
+  }
+  flutter::EncodableMap state;
+  state[flutter::EncodableValue("minimized")] =
+      flutter::EncodableValue(minimized);
+  window_channel_->InvokeMethod(
+      "windowState",
+      std::make_unique<flutter::EncodableValue>(std::move(state)));
+}
+
 void FlutterWindow::MinimizeMainWindow() {
   HWND hwnd = GetHandle();
   if (hwnd) {
@@ -249,8 +261,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_SIZE:
       if (wparam == SIZE_MINIMIZED) {
+        NotifyWindowState(true);
         PostMessage(hwnd, kShowToolbarMessage, 0, 0);
       } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
+        NotifyWindowState(false);
         HideToolbar();
       }
       break;

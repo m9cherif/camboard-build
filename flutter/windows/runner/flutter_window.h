@@ -51,6 +51,7 @@ class FlutterWindow : public Win32Window {
   void PositionToolbar();
   void RestoreMainWindow();
   void MinimizeMainWindow();
+  void NotifyWindowState(bool minimized);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
