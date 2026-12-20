@@ -71,10 +71,7 @@ void FlutterWindow::CreateToolbar() {
     return;
   }
 
-  flutter::DartProject toolbar_project(L"data");
-  toolbar_project.set_dart_entrypoint("toolbarMain");
   toolbar_ = std::make_unique<ToolbarWindow>(
-      toolbar_project,
       [this](const std::string& method,
              const flutter::EncodableMap& arguments) {
         HandleToolbarCall(method, arguments);

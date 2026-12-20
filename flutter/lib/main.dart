@@ -16,15 +16,11 @@ import 'hand_tracker.dart';
 import 'homography.dart';
 import 'precision.dart';
 import 'settings.dart';
-import 'toolbar.dart';
 import 'touch_detector.dart';
 import 'tracker.dart';
 import 'updater.dart';
 
 void main() => runApp(const CamBoardApp());
-
-@pragma('vm:entry-point')
-void toolbarMain() => runApp(const CamBoardToolbarApp());
 
 class CamBoardApp extends StatelessWidget {
   const CamBoardApp({super.key});
