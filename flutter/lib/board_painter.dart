@@ -1,4 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+
+import 'touch_detector.dart';
 
 class Stroke {
   Stroke({required this.color, required this.width, required this.points, this.tool = 'pen'});
@@ -19,9 +23,7 @@ class Stroke {
         color: Color(json['color'] as int),
         width: (json['width'] as num).toDouble(),
         tool: json['tool'] as String? ?? 'pen',
-        points: (json['points'] as List<dynamic>)
-            .map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble()))
-            .toList(),
+        points: (json['points'] as List<dynamic>).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList(),
       );
 }
 
@@ -113,6 +115,7 @@ class BoardOverlayPainter extends CustomPainter {
     required this.showQuad,
     this.showGrid = false,
     this.gridSize = 0.05,
+    this.touchState,
   });
 
   final List<Offset>? quad;
@@ -124,6 +127,7 @@ class BoardOverlayPainter extends CustomPainter {
   final bool showQuad;
   final bool showGrid;
   final double gridSize;
+  final TouchState? touchState;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -171,8 +175,53 @@ class BoardOverlayPainter extends CustomPainter {
     }
     if (marker != null) {
       final center = Offset(mapped!.dx * size.width, mapped!.dy * size.height);
-      canvas.drawCircle(center, 14, Paint()..color = const Color(0x222457D6));
-      canvas.drawCircle(center, 10, outline);
+      final touching = touchState == TouchState.touch;
+      final hover = touchState == null || touchState == TouchState.hover;
+      final stateColor = touching ? const Color(0xFF16A34A) : const Color(0xFF2457D6);
+      if (touching) {
+        canvas.drawCircle(center, 18, Paint()..color = const Color(0x3316A34A));
+        canvas.drawCircle(
+            center,
+            12,
+            Paint()
+              ..color = stateColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 3);
+        canvas.drawCircle(center, 4, Paint()..color = stateColor);
+      } else if (hover) {
+        canvas.drawCircle(center, 14, Paint()..color = const Color(0x222457D6));
+        canvas.drawCircle(
+            center,
+            10,
+            Paint()
+              ..color = stateColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2);
+        canvas.drawLine(
+            center - const Offset(16, 0),
+            center + const Offset(16, 0),
+            Paint()
+              ..color = stateColor
+              ..strokeWidth = 1.5);
+        canvas.drawLine(
+            center - const Offset(0, 16),
+            center + const Offset(0, 16),
+            Paint()
+              ..color = stateColor
+              ..strokeWidth = 1.5);
+      }
+      if (touchState != null) {
+        final label = touching ? 'TOUCH' : 'HOVER';
+        final text = TextPainter(
+          text: TextSpan(text: label, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final left = (center.dx - text.width / 2 - 5).clamp(2.0, math.max(2.0, size.width - text.width - 12)).toDouble();
+        final top = (center.dy + 20).clamp(2.0, math.max(2.0, size.height - text.height - 8)).toDouble();
+        final pill = RRect.fromRectAndRadius(Rect.fromLTWH(left, top, text.width + 10, text.height + 4), const Radius.circular(4));
+        canvas.drawRRect(pill, Paint()..color = stateColor);
+        text.paint(canvas, Offset(left + 5, top + 2));
+      }
       if (dwellProgress > 0) {
         canvas.drawArc(
           Rect.fromCircle(center: center, radius: 22),

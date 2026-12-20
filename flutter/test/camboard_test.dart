@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:camboard/ai.dart';
 import 'package:camboard/homography.dart';
 import 'package:camboard/precision.dart';
+import 'package:camboard/touch_detector.dart';
+import 'package:camboard/hand_tracker.dart';
+import 'package:mediapipe_vision/mediapipe_vision.dart';
 import 'package:camboard/tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -128,6 +131,94 @@ void main() {
       final prompt = BoardAiProvider.prompt(640, 480);
       expect(prompt.contains('640x480'), isTrue);
       expect(prompt.contains('top-left'), isTrue);
+    });
+  });
+  group('touch detection', () {
+    HandDetection hand({bool bent = false, double tipDepth = 0.15, double shift = 0}) {
+      final points = List<NormalizedLandmark>.filled(21, const NormalizedLandmark(x: 0.5, y: 0.5, z: 0));
+      void put(int index, double x, double y, [double z = 0]) {
+        points[index] = NormalizedLandmark(x: x, y: y, z: z);
+      }
+
+      put(0, 0.5, 0.85);
+      put(5, 0.45 + shift, 0.55);
+      put(6, 0.40 + shift, 0.42);
+      if (bent) {
+        put(6, 0.55 + shift, 0.45);
+        put(7, 0.55 + shift, 0.30);
+        put(8, 0.30 + shift, 0.16, tipDepth);
+      } else {
+        put(7, 0.35 + shift, 0.29);
+        put(8, 0.30 + shift, 0.16, tipDepth);
+      }
+      for (final group in <List<int>>[
+        <int>[9, 10, 11, 12],
+        <int>[13, 14, 15, 16],
+        <int>[17, 18, 19, 20],
+      ]) {
+        final baseX = group[0] == 9 ? 0.55 : (group[0] == 13 ? 0.62 : 0.69);
+        put(group[0], baseX, 0.55);
+        put(group[1], baseX + 0.03, 0.62);
+        put(group[2], baseX + 0.01, 0.55);
+        put(group[3], baseX, 0.48);
+      }
+      return HandDetection(landmarks: points, width: 640, height: 480, confidence: 0.95, handedness: 'Right', timestampMs: 0);
+    }
+
+    TouchEstimate feed(TouchDetector detector, int frame, {bool bent = false, double tipDepth = 0.15, double shift = 0, bool insideBoard = true}) => detector.update(
+          hand: hand(bent: bent, tipDepth: tipDepth, shift: shift),
+          mappedPoint: const Offset(0.5, 0.5),
+          insideBoard: insideBoard,
+          timestampSeconds: frame / 30,
+        );
+
+    test('requires consecutive frames and hysteresis before touch', () {
+      final detector = TouchDetector();
+      expect(feed(detector, 0).state, TouchState.hover);
+      expect(feed(detector, 1).state, TouchState.hover);
+      expect(feed(detector, 2).state, TouchState.touch);
+
+      expect(feed(detector, 3, bent: true).state, TouchState.touch);
+      expect(feed(detector, 4, bent: true).state, TouchState.hover);
+    });
+
+    test('lost hand is immediate and bent or outside-board fingers hover', () {
+      final detector = TouchDetector();
+      expect(feed(detector, 0, bent: true).state, TouchState.hover);
+      expect(feed(detector, 1, bent: true).state, TouchState.hover);
+      expect(feed(detector, 2, bent: true).state, TouchState.hover);
+      expect(detector.update(hand: null, mappedPoint: null, insideBoard: false, timestampSeconds: 0.1).state, TouchState.lost);
+
+      final outside = TouchDetector();
+      for (var i = 0; i < 4; i++) {
+        expect(feed(outside, i, insideBoard: false).state, TouchState.hover);
+      }
+    });
+
+    test('lost hand stops touch immediately and a jump prefers hover', () {
+      final detector = TouchDetector();
+      expect(feed(detector, 0).state, TouchState.hover);
+      expect(feed(detector, 1).state, TouchState.hover);
+      expect(feed(detector, 2).state, TouchState.touch);
+
+      final jump = feed(detector, 3, shift: 0.30);
+      expect(jump.jump, isTrue);
+      expect(jump.state, TouchState.hover);
+
+      expect(feed(detector, 4, shift: 0.30).state, TouchState.hover);
+      expect(feed(detector, 5, shift: 0.30).state, TouchState.hover);
+      expect(feed(detector, 6, shift: 0.30).state, TouchState.touch);
+      final lost = detector.update(hand: null, mappedPoint: null, insideBoard: false, timestampSeconds: 0.3);
+      expect(lost.state, TouchState.lost);
+      expect(lost.confidence, 0);
+    });
+
+    test('sensitivity shifts effective thresholds without inverting hysteresis', () {
+      const low = TouchConfig(sensitivity: 0.0);
+      const high = TouchConfig(sensitivity: 1.0);
+      expect(high.effectiveActivateThreshold, lessThan(low.effectiveActivateThreshold));
+      expect(high.effectiveReleaseThreshold, lessThan(high.effectiveActivateThreshold));
+      expect(low.effectiveReleaseThreshold, lessThan(low.effectiveActivateThreshold));
     });
   });
   _precisionTests();

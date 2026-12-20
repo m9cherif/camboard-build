@@ -17,6 +17,7 @@ import 'homography.dart';
 import 'precision.dart';
 import 'settings.dart';
 import 'toolbar.dart';
+import 'touch_detector.dart';
 import 'tracker.dart';
 import 'updater.dart';
 
@@ -108,6 +109,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
   String? _updateMessage;
   UpdateResult? _pendingUpdate;
   bool _restartingUpdate = false;
+  final TouchDetector _touchDetector = TouchDetector();
+  TouchState _touchState = TouchState.lost;
+  TouchEstimate? _touchEstimate;
+  double _touchConfidence = 0;
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -250,6 +255,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _tracker.filter.fy.minCutoff = cutoff;
     _ai.baseUrl = _settings.ollamaBase;
     _ai.model = _settings.ollamaModel;
+    _touchDetector.config = _settings.touchConfig;
   }
 
   Future<void> _persist() async {
@@ -266,6 +272,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   Future<void> _commitSettings(AppSettings next) async {
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
+    next.touchSensitivity = next.touchSensitivity.clamp(0.0, 1.0).toDouble();
+    next.touchActivation = next.touchActivation.clamp(0.35, 0.95).toDouble();
+    next.touchRelease = next.touchRelease.clamp(0.15, (next.touchActivation - 0.04).clamp(0.15, 0.95)).toDouble();
+    next.touchActivationFrames = next.touchActivationFrames.clamp(1, 8).toInt();
+    next.touchReleaseFrames = next.touchReleaseFrames.clamp(1, 6).toInt();
     _handFilterX.reset();
     _handFilterY.reset();
     _settings = next;
@@ -364,6 +376,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _lastRgba = null;
     _busy = false;
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
     _handFilterX.reset();
     _handFilterY.reset();
     if (mounted) {
@@ -427,6 +440,14 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _fingerDragging = false;
     _fingerPinchStarted = null;
     _fingerWasRightPinch = false;
+  }
+
+  void _resetTouchTracking({bool clearStroke = true}) {
+    _touchDetector.reset();
+    _touchState = TouchState.lost;
+    _touchEstimate = null;
+    _touchConfidence = 0;
+    if (clearStroke) _activeStroke = null;
   }
 
   Future<void> _setFingerButton(bool down) async {
@@ -555,6 +576,16 @@ class _CamBoardPageState extends State<CamBoardPage> {
         }
       }
       final insideBoard = rawInside && boardPoint != null;
+      TouchEstimate? touchEstimate;
+      if (_useFinger) {
+        touchEstimate = _touchDetector.update(
+          hand: hand,
+          mappedPoint: boardPoint,
+          insideBoard: insideBoard,
+          timestampSeconds: now,
+          rgba: rgba,
+        );
+      }
       final instFps = _lastFrameAt == 0 ? 0.0 : 1 / (now - _lastFrameAt).clamp(1e-3, 1.0);
       _lastFrameAt = now;
       _fps = _fps == 0 ? instFps : _fps * 0.9 + instFps * 0.1;
@@ -565,11 +596,23 @@ class _CamBoardPageState extends State<CamBoardPage> {
         _markerRaw = mapped;
         _markerMapped = boardPoint;
         _confidence = confidence;
+        if (touchEstimate != null) {
+          _touchEstimate = touchEstimate;
+          _touchState = touchEstimate.state;
+          _touchConfidence = touchEstimate.confidence;
+        } else {
+          _touchEstimate = null;
+          _touchState = TouchState.lost;
+          _touchConfidence = 0;
+        }
         if (_useFinger && _handError != handError) _handError = handError;
-        if (_useFinger && _activeStroke != null && (hand == null || boardPoint == null)) _activeStroke = null;
+        if (_useFinger && _activeStroke != null && (hand == null || boardPoint == null || (_settings.touchSurface && _touchState != TouchState.touch))) _activeStroke = null;
+        if (_useFinger && _settings.mode == 'Draw' && _settings.tool == 'laser' && (hand == null || boardPoint == null || (_settings.touchSurface && _touchState != TouchState.touch)))
+          _laserPoint = null;
         _revision++;
       });
-      if (_useFinger && hand != null && boardPoint != null && _settings.livePointer && !_calibrating) {
+      final canMovePointer = _useFinger && _touchState != TouchState.lost && !(touchEstimate?.jump ?? false);
+      if (canMovePointer && hand != null && boardPoint != null && _settings.livePointer && !_calibrating) {
         if (now - _fingerLastPointerSent >= 0.016) {
           _fingerLastPointerSent = now;
           unawaited(_moveFingerPointer(boardPoint));
@@ -588,6 +631,17 @@ class _CamBoardPageState extends State<CamBoardPage> {
   void _handleMode(Offset point) {
     if (_calibrating) return;
     final mode = _settings.mode;
+    final needsTouch = _useFinger && _settings.touchSurface && (mode == 'Draw' || mode == 'Erase');
+    if (needsTouch && _touchState != TouchState.touch) {
+      if (_activeStroke != null || _laserPoint != null) {
+        setState(() {
+          _activeStroke = null;
+          _laserPoint = null;
+          _revision++;
+        });
+      }
+      return;
+    }
     if (mode == 'Draw') {
       final size = _boardSize();
       final scaled = Offset(point.dx * size.width, point.dy * size.height);
@@ -744,6 +798,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _setMode(String mode) {
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
     _handFilterX.reset();
     _handFilterY.reset();
     setState(() {
@@ -759,6 +814,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _togglePause() {
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
     _handFilterX.reset();
     _handFilterY.reset();
     setState(() {
@@ -879,6 +935,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _applyTargetPreset(String name) {
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
     _handFilterX.reset();
     _handFilterY.reset();
     final target = name == 'custom'
@@ -939,6 +996,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
 
   void _toggleCalibration() {
     _resetFingerGestures(release: true);
+    _resetTouchTracking();
     if (_calibrating) {
       setState(() {
         _calibrating = false;
@@ -956,6 +1014,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   }
 
   void _clearCalibration() {
+    _resetTouchTracking();
     setState(() {
       _cornerPoints = <Offset>[];
       _homography = null;
@@ -1228,6 +1287,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
           children: <Widget>[
             Text('${_settings.mode} mode', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
             if (_settings.paused) const Chip(avatar: Icon(Icons.pause, size: 16), label: Text('Paused')),
+            if (_useFinger) _touchBadge(compact: true),
             FilledButton.icon(
               onPressed: _detectBoard,
               icon: const Icon(Icons.auto_awesome, size: 18),
@@ -1395,6 +1455,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                         showQuad: _settings.showQuad,
                         showGrid: _settings.grid,
                         gridSize: _settings.gridSize,
+                        touchState: _useFinger ? _touchState : null,
                       ),
                     ),
                     if (_cornerPoints.isEmpty && !_calibrating)
@@ -1433,6 +1494,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
                           child: Text('Grid ${(_settings.gridSize * 100).round()}%', style: const TextStyle(fontSize: 11, color: Color(0xFF475467))),
                         ),
                       ),
+                    if (_useFinger)
+                      Positioned(
+                        right: 12,
+                        bottom: 12,
+                        child: _touchBadge(),
+                      ),
                   ],
                 ),
               ),
@@ -1443,12 +1510,59 @@ class _CamBoardPageState extends State<CamBoardPage> {
     );
   }
 
+  Color _touchStateColor(TouchState state) {
+    switch (state) {
+      case TouchState.touch:
+        return const Color(0xFF16A34A);
+      case TouchState.hover:
+        return const Color(0xFF2457D6);
+      case TouchState.lost:
+        return const Color(0xFFB42318);
+    }
+  }
+
+  IconData _touchStateIcon(TouchState state) {
+    switch (state) {
+      case TouchState.touch:
+        return Icons.touch_app;
+      case TouchState.hover:
+        return Icons.pan_tool_alt_outlined;
+      case TouchState.lost:
+        return Icons.sensors_off_outlined;
+    }
+  }
+
+  Widget _touchBadge({bool compact = false}) {
+    final color = _touchStateColor(_touchState);
+    final label = _touchState == TouchState.touch ? 'TOUCH' : (_touchState == TouchState.hover ? 'HOVER' : 'LOST');
+    final confidence = _touchState == TouchState.lost ? '' : ' · ${(_touchConfidence * 100).round()}%';
+    return Tooltip(
+      message: 'Single-camera touch estimate. HOVER is preferred whenever confidence is insufficient.',
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 4 : 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(_touchStateIcon(_touchState), size: compact ? 15 : 16, color: color),
+            const SizedBox(width: 6),
+            Text('$label$confidence', style: TextStyle(fontSize: compact ? 11 : 12, fontWeight: FontWeight.w700, color: color)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _hud() => Container(
         margin: const EdgeInsets.only(top: 8),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFFDDE5F0))),
         child: Text(
-          'Page ${_pageIndex + 1}/${_pages.length} · ${_fps.toStringAsFixed(1)} fps · conf ${(_confidence * 100).round()}% · comp ${_settings.latencyMs.round()} ms · snap ${_settings.snap ? 'on' : 'off'}${_markerMapped == null ? '' : ' · point ${(_markerMapped!.dx * 100).toStringAsFixed(1)}%, ${(_markerMapped!.dy * 100).toStringAsFixed(1)}%'}',
+          'Page ${_pageIndex + 1}/${_pages.length} · ${_fps.toStringAsFixed(1)} fps · conf ${(_confidence * 100).round()}% · comp ${_settings.latencyMs.round()} ms · snap ${_settings.snap ? 'on' : 'off'}${_markerMapped == null ? '' : ' · point ${(_markerMapped!.dx * 100).toStringAsFixed(1)}%, ${(_markerMapped!.dy * 100).toStringAsFixed(1)}%'}${_useFinger ? ' · touch ${_touchState.name.toUpperCase()} ${(_touchConfidence * 100).round()}%' : ''}${_useFinger && _touchEstimate != null ? ' · bend ${_touchEstimate!.bendDegrees.round()}° · dir ${_touchEstimate!.orientationDegrees.round()}°' : ''}',
           style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Color(0xFF475467)),
           overflow: TextOverflow.ellipsis,
         ),
@@ -1609,7 +1723,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
                   : _handLoading
                       ? 'Loading hand model…'
                       : _handTracker.ready
-                          ? (_confidence > 0 ? 'Hand model ready · tracking hand' : 'Hand model ready · show your hand')
+                          ? (_touchState == TouchState.lost ? 'Hand model ready · show your hand' : 'Hand model ready · ${_touchState.name.toUpperCase()} ${(_touchConfidence * 100).round()}%')
                           : 'Hand model starts with the camera',
               style: TextStyle(fontSize: 11, color: _handError != null ? const Color(0xFFB42318) : const Color(0xFF475467)),
             ),
@@ -1777,7 +1891,12 @@ class _CamBoardPageState extends State<CamBoardPage> {
                 Text('Finger target', style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    'Uses the bundled MediaPipe hand model. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down.'),
+                    'Uses the bundled MediaPipe hand model with all 21 landmarks. Track mode moves the Windows cursor with your index fingertip; pinch index+middle to click (hold to drag), thumb+index for right click, open palm scrolls up and closed fist scrolls down. Draw and Erase only act in TOUCH; HOVER moves the cursor without drawing and LOST ends the stroke immediately.'),
+                SizedBox(height: 12),
+                Text('Touch estimation', style: TextStyle(fontWeight: FontWeight.w700)),
+                SizedBox(height: 4),
+                Text(
+                    'Contact is estimated locally from finger pose/bending, depth and foreshortening, local image contrast and frame-to-frame stability, with activation/release hysteresis and consecutive-frame validation. A single camera cannot measure physical surface contact exactly; low confidence always prefers HOVER. Tune sensitivity and thresholds in Settings.'),
               ],
             ),
           ),
@@ -1853,6 +1972,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
         builder: (context, setDialogState) {
           final cameraIds = <String>['', ..._devices.map((device) => device.deviceId)];
           final cameraValue = cameraIds.contains(draft.cameraId) ? draft.cameraId : '';
+          final releaseMax = (draft.touchActivation.clamp(0.35, 0.95) - 0.04).clamp(0.15, 0.90).toDouble();
           return AlertDialog(
             title: const Text('Settings'),
             content: SizedBox(
@@ -2036,6 +2156,51 @@ class _CamBoardPageState extends State<CamBoardPage> {
                       value: draft.livePointer,
                       onChanged: (value) => setDialogState(() => draft.livePointer = value),
                     ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Require touch for drawing'),
+                      subtitle: const Text('Finger target: HOVER moves the cursor; TOUCH draws or erases'),
+                      value: draft.touchSurface,
+                      onChanged: (value) => setDialogState(() => draft.touchSurface = value),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('Touch detection (finger target)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF475467))),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Single-camera estimate using landmark pose, depth/foreshortening, local image contrast and temporal stability. HOVER is used whenever confidence is insufficient; physical contact cannot be measured exactly without a depth sensor.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF667085)),
+                    ),
+                    Text('Touch sensitivity: ${(draft.touchSensitivity * 100).round()}%'),
+                    Slider(
+                      value: draft.touchSensitivity.clamp(0.0, 1.0).toDouble(),
+                      min: 0,
+                      max: 1,
+                      divisions: 20,
+                      label: '${(draft.touchSensitivity * 100).round()}%',
+                      onChanged: (value) => setDialogState(() => draft.touchSensitivity = value),
+                    ),
+                    Text('Touch activation threshold: ${(draft.touchActivation * 100).round()}%'),
+                    Slider(
+                      value: draft.touchActivation.clamp(0.35, 0.95).toDouble(),
+                      min: 0.35,
+                      max: 0.95,
+                      divisions: 24,
+                      label: '${(draft.touchActivation * 100).round()}%',
+                      onChanged: (value) => setDialogState(() {
+                        draft.touchActivation = value;
+                        if (draft.touchRelease > value - 0.04) draft.touchRelease = (value - 0.04).clamp(0.15, 0.95).toDouble();
+                      }),
+                    ),
+                    Text('Touch release threshold: ${(draft.touchRelease * 100).round()}%'),
+                    Slider(
+                      value: draft.touchRelease.clamp(0.15, releaseMax).toDouble(),
+                      min: 0.15,
+                      max: releaseMax,
+                      divisions: ((releaseMax - 0.15) * 100).round().clamp(1, 80),
+                      label: '${(draft.touchRelease * 100).round()}%',
+                      onChanged: (value) => setDialogState(() => draft.touchRelease = value),
+                    ),
                     const Divider(height: 28),
                     SwitchListTile(
                       dense: true,
@@ -2081,6 +2246,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   void dispose() {
     _windowChannel.setMethodCallHandler(null);
     _resetFingerGestures(release: true);
+    _touchDetector.reset();
     unawaited(_handTracker.dispose());
     _pipeline?.cancel();
     _stream?.getTracks().forEach((track) => track.stop());

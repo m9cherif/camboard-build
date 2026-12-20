@@ -1,0 +1,308 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show Offset;
+
+import 'hand_tracker.dart';
+
+enum TouchState { touch, hover, lost }
+
+class TouchConfig {
+  const TouchConfig({
+    this.sensitivity = 0.5,
+    this.activateThreshold = 0.72,
+    this.releaseThreshold = 0.50,
+    this.activateFrames = 3,
+    this.releaseFrames = 2,
+  });
+
+  final double sensitivity;
+  final double activateThreshold;
+  final double releaseThreshold;
+  final int activateFrames;
+  final int releaseFrames;
+
+  double get _sensitivityBias => (sensitivity.clamp(0.0, 1.0).toDouble() - 0.5) * 0.16;
+
+  double get effectiveActivateThreshold => (activateThreshold - _sensitivityBias).clamp(0.25, 0.95).toDouble();
+
+  double get effectiveReleaseThreshold {
+    final activate = effectiveActivateThreshold;
+    return (releaseThreshold - _sensitivityBias).clamp(0.10, math.max(0.10, activate - 0.04)).toDouble();
+  }
+}
+
+class TouchEstimate {
+  const TouchEstimate({
+    required this.state,
+    required this.score,
+    required this.confidence,
+    required this.insideBoard,
+    required this.indexExtended,
+    required this.bendDegrees,
+    required this.orientationDegrees,
+    required this.depthCue,
+    required this.motionSpeed,
+    required this.visualCue,
+    required this.jump,
+    this.tipPoint,
+    this.mappedPoint,
+  });
+
+  final TouchState state;
+  final double score;
+  final double confidence;
+  final bool insideBoard;
+  final bool indexExtended;
+  final double bendDegrees;
+  final double orientationDegrees;
+  final double depthCue;
+  final double motionSpeed;
+  final double visualCue;
+  final bool jump;
+  final Offset? tipPoint;
+  final Offset? mappedPoint;
+}
+
+class _P3 {
+  const _P3(this.x, this.y, this.z);
+
+  final double x;
+  final double y;
+  final double z;
+}
+
+class TouchDetector {
+  TouchDetector({TouchConfig config = const TouchConfig()}) : _config = config;
+
+  TouchConfig _config;
+  bool _pressed = false;
+  int _activateCount = 0;
+  int _releaseCount = 0;
+  Offset? _lastTip;
+  double _lastTimestamp = 0;
+  double _smoothedSpeed = 0;
+
+  TouchConfig get config => _config;
+  set config(TouchConfig value) => _config = value;
+
+  void reset() {
+    _pressed = false;
+    _activateCount = 0;
+    _releaseCount = 0;
+    _lastTip = null;
+    _lastTimestamp = 0;
+    _smoothedSpeed = 0;
+  }
+
+  TouchEstimate update({
+    required HandDetection? hand,
+    required Offset? mappedPoint,
+    required bool insideBoard,
+    required double timestampSeconds,
+    Uint8List? rgba,
+  }) {
+    final lost = TouchEstimate(
+      state: TouchState.lost,
+      score: 0,
+      confidence: 0,
+      insideBoard: insideBoard,
+      indexExtended: false,
+      bendDegrees: 180,
+      orientationDegrees: 0,
+      depthCue: 0,
+      motionSpeed: 0,
+      visualCue: 0,
+      jump: false,
+      tipPoint: null,
+      mappedPoint: mappedPoint,
+    );
+    if (hand == null || hand.landmarks.length < 21 || hand.confidence < 0.55 || hand.width <= 0 || hand.height <= 0) {
+      reset();
+      return lost;
+    }
+
+    final image = _imagePoints(hand);
+    final imageHandScale = _distance(image[0], image[9]);
+    if (!imageHandScale.isFinite || imageHandScale < 3) {
+      reset();
+      return lost;
+    }
+
+    final world = _worldPoints(hand);
+    final posePoints = world ?? image;
+    final poseScale = _distance(posePoints[0], posePoints[9]);
+    if (!poseScale.isFinite || poseScale < 1e-5) {
+      reset();
+      return lost;
+    }
+
+    final tip = hand.landmarks[8];
+    final tipPoint = Offset(tip.x, tip.y);
+    final dt = _lastTimestamp > 0 ? (timestampSeconds - _lastTimestamp).clamp(0.008, 0.25).toDouble() : 1 / 30;
+    var jump = false;
+    var speed = 0.0;
+    if (_lastTip != null) {
+      final step = (tipPoint - _lastTip!).distance;
+      speed = step / dt;
+      _smoothedSpeed = _smoothedSpeed == 0 ? speed : _smoothedSpeed * 0.65 + speed * 0.35;
+      jump = step > 0.24;
+    }
+    _lastTip = tipPoint;
+    _lastTimestamp = timestampSeconds;
+
+    final index = _fingerPose(posePoints, 5, 6, 7, 8);
+    final middle = _fingerPose(posePoints, 9, 10, 11, 12);
+    final ring = _fingerPose(posePoints, 13, 14, 15, 16);
+    final pinky = _fingerPose(posePoints, 17, 18, 19, 20);
+    final otherCurled = <double>[middle.extension, ring.extension, pinky.extension].where((extension) => extension < 0.45).length;
+    final poseScore = (index.extension * (0.85 + (otherCurled >= 2 ? 0.15 : (otherCurled == 1 ? 0.08 : 0.0)))).clamp(0.0, 1.0).toDouble();
+
+    final depth = _depthCue(posePoints, image, world, poseScale);
+    final visual = _visualCue(hand, image, rgba);
+    final stability = (1 - (speed / 2.5)).clamp(0.0, 1.0).toDouble();
+    final orientation = math.atan2(image[8].y - image[7].y, image[8].x - image[7].x) * 180 / math.pi;
+
+    final contactCore = poseScore * (0.30 + 0.70 * depth);
+    var score = (contactCore * 0.72 + stability * 0.10 + visual * 0.18) * (0.85 + hand.confidence.clamp(0.5, 1.0) * 0.15);
+    final release = _config.effectiveReleaseThreshold;
+    if (!insideBoard) {
+      score = math.min(score * 0.35, math.max(0.0, release - 0.05));
+    }
+    if (index.extension < 0.35) {
+      score = math.min(score, math.max(0.0, release - 0.05));
+    }
+    score = score.clamp(0.0, 1.0).toDouble();
+
+    if (jump) {
+      _pressed = false;
+      _activateCount = 0;
+      _releaseCount = 0;
+    } else {
+      final activate = _config.effectiveActivateThreshold;
+      if (!_pressed) {
+        if (score >= activate) {
+          _activateCount++;
+        } else {
+          _activateCount = 0;
+        }
+        if (_activateCount >= math.max(1, _config.activateFrames)) {
+          _pressed = true;
+          _activateCount = 0;
+          _releaseCount = 0;
+        }
+      } else {
+        if (score <= release) {
+          _releaseCount++;
+        } else {
+          _releaseCount = 0;
+        }
+        if (_releaseCount >= math.max(1, _config.releaseFrames)) {
+          _pressed = false;
+          _releaseCount = 0;
+          _activateCount = 0;
+        }
+      }
+    }
+
+    return TouchEstimate(
+      state: _pressed ? TouchState.touch : TouchState.hover,
+      score: score,
+      confidence: score,
+      insideBoard: insideBoard,
+      indexExtended: index.extension >= 0.5,
+      bendDegrees: index.bendDegrees,
+      orientationDegrees: orientation,
+      depthCue: depth,
+      motionSpeed: _smoothedSpeed,
+      visualCue: visual,
+      jump: jump,
+      tipPoint: tipPoint,
+      mappedPoint: mappedPoint,
+    );
+  }
+
+  List<_P3> _imagePoints(HandDetection hand) => hand.landmarks.map((point) => _P3(point.x * hand.width, point.y * hand.height, point.z * hand.width)).toList(growable: false);
+
+  List<_P3>? _worldPoints(HandDetection hand) {
+    if (hand.worldLandmarks.length < 21) return null;
+    final points = hand.worldLandmarks.map((point) => _P3(point.x, point.y, point.z)).toList(growable: false);
+    final scale = _distance(points[0], points[9]);
+    return scale.isFinite && scale > 1e-5 ? points : null;
+  }
+
+  ({double extension, double bendDegrees}) _fingerPose(List<_P3> points, int mcp, int pip, int dip, int tip) {
+    final d1 = _distance2D(points[mcp], points[pip]);
+    final d2 = _distance2D(points[pip], points[dip]);
+    final d3 = _distance2D(points[dip], points[tip]);
+    final reach = _distance2D(points[mcp], points[tip]);
+    final total = d1 + d2 + d3;
+    final straightness = total > 1e-8 ? reach / total : 0.0;
+    final extension = ((straightness - 0.72) / 0.22).clamp(0.0, 1.0).toDouble();
+    return (extension: extension, bendDegrees: _bendAngle(points[mcp], points[pip], points[dip]));
+  }
+
+  double _bendAngle(_P3 mcp, _P3 pip, _P3 dip) {
+    final ax = mcp.x - pip.x, ay = mcp.y - pip.y;
+    final bx = dip.x - pip.x, by = dip.y - pip.y;
+    final a = math.sqrt(ax * ax + ay * ay);
+    final b = math.sqrt(bx * bx + by * by);
+    if (a < 1e-8 || b < 1e-8) return 0;
+    final cosine = ((ax * bx + ay * by) / (a * b)).clamp(-1.0, 1.0);
+    return math.acos(cosine) * 180 / math.pi;
+  }
+
+  double _depthCue(List<_P3> pose, List<_P3> image, List<_P3>? world, double poseScale) {
+    final tipToMcp = (pose[8].z - pose[5].z) / poseScale;
+    final tipToDip = (pose[8].z - pose[7].z) / poseScale;
+    final along = (((tipToMcp + tipToDip) * 0.5) / 0.55).clamp(0.0, 1.0).toDouble();
+    final projectedRatio = _distance(image[7], image[8]) / math.max(_distance(image[0], image[9]), 1e-8);
+    final expectedRatio = world == null ? 0.44 : _distance(world[7], world[8]) / math.max(_distance(world[0], world[9]), 1e-8);
+    final ratio = expectedRatio > 1e-5 ? projectedRatio / expectedRatio : 1.0;
+    final foreshortening = ((1 - ratio) / 0.50).clamp(0.0, 1.0).toDouble();
+    return (along * 0.75 + foreshortening * 0.25).clamp(0.0, 1.0).toDouble();
+  }
+
+  double _visualCue(HandDetection hand, List<_P3> image, Uint8List? rgba) {
+    if (rgba == null || rgba.length < hand.width * hand.height * 4) return 0.55;
+    final tip = hand.landmarks[8];
+    final cx = (tip.x * hand.width).round();
+    final cy = (tip.y * hand.height).round();
+    final radius = (_distance(image[0], image[9]) * 0.12).round().clamp(3, 12);
+    if (cx - radius < 0 || cy - radius < 0 || cx + radius >= hand.width || cy + radius >= hand.height) return 0.15;
+    var innerLum = 0.0, outerLum = 0.0, gradient = 0.0;
+    var innerCount = 0, outerCount = 0, gradientCount = 0;
+    double lumAt(int x, int y) {
+      final index = (y * hand.width + x) * 4;
+      return rgba[index] * 0.299 + rgba[index + 1] * 0.587 + rgba[index + 2] * 0.114;
+    }
+
+    final outer = radius * 2;
+    for (var y = cy - outer; y <= cy + outer; y++) {
+      for (var x = cx - outer; x <= cx + outer; x++) {
+        if (x < 0 || y < 0 || x >= hand.width || y >= hand.height) continue;
+        final dx = x - cx, dy = y - cy;
+        final d = math.sqrt(dx * dx + dy * dy);
+        final luminance = lumAt(x, y);
+        if (d <= radius) {
+          innerLum += luminance;
+          innerCount++;
+        } else {
+          outerLum += luminance;
+          outerCount++;
+        }
+        if (x + 1 < hand.width && y + 1 < hand.height) {
+          gradient += (luminance - lumAt(x + 1, y)).abs() + (luminance - lumAt(x, y + 1)).abs();
+          gradientCount += 2;
+        }
+      }
+    }
+    if (innerCount == 0 || outerCount == 0 || gradientCount == 0) return 0.2;
+    final edge = ((gradient / gradientCount) / 28).clamp(0.0, 1.0).toDouble();
+    final contrast = (((outerLum / outerCount) - (innerLum / innerCount)).abs() / 80).clamp(0.0, 1.0).toDouble();
+    return (0.20 + edge * 0.50 + contrast * 0.30).clamp(0.0, 1.0).toDouble();
+  }
+
+  double _distance(_P3 a, _P3 b) => math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+
+  double _distance2D(_P3 a, _P3 b) => math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+}

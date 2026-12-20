@@ -11,9 +11,11 @@ class HandDetection {
     required this.confidence,
     required this.handedness,
     required this.timestampMs,
+    this.worldLandmarks = const <Landmark>[],
   });
 
   final List<NormalizedLandmark> landmarks;
+  final List<Landmark> worldLandmarks;
   final int width;
   final int height;
   final double confidence;
@@ -150,6 +152,7 @@ class HandTracker {
       final score = handedness != null && handedness.score.isFinite ? handedness.score : 0.95;
       return HandDetection(
         landmarks: hands.first,
+        worldLandmarks: result.handWorldLandmarks.isNotEmpty ? result.handWorldLandmarks.first : const <Landmark>[],
         width: result.imageWidth > 0 ? result.imageWidth : width,
         height: result.imageHeight > 0 ? result.imageHeight : height,
         confidence: score.clamp(0.5, 1.0).toDouble(),

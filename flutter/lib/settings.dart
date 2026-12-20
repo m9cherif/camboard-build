@@ -3,6 +3,7 @@ import 'dart:ui' show Offset;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'touch_detector.dart';
 import 'tracker.dart';
 
 class AppSettings {
@@ -35,6 +36,12 @@ class AppSettings {
     this.underlay = true,
     this.clickSound = false,
     this.livePointer = true,
+    this.touchSurface = true,
+    this.touchSensitivity = 0.5,
+    this.touchActivation = 0.72,
+    this.touchRelease = 0.50,
+    this.touchActivationFrames = 3,
+    this.touchReleaseFrames = 2,
     this.cameraId = '',
     this.bridgeUrl = '',
     this.bridgeToken = '',
@@ -68,11 +75,25 @@ class AppSettings {
   bool underlay;
   bool clickSound;
   bool livePointer;
+  bool touchSurface;
+  double touchSensitivity;
+  double touchActivation;
+  double touchRelease;
+  int touchActivationFrames;
+  int touchReleaseFrames;
   String cameraId;
   String bridgeUrl;
   String bridgeToken;
 
   static const String _key = 'camboard.settings.v2';
+
+  TouchConfig get touchConfig => TouchConfig(
+        sensitivity: touchSensitivity,
+        activateThreshold: touchActivation,
+        releaseThreshold: touchRelease,
+        activateFrames: touchActivationFrames,
+        releaseFrames: touchReleaseFrames,
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'mode': mode,
@@ -103,6 +124,12 @@ class AppSettings {
         'underlay': underlay,
         'clickSound': clickSound,
         'livePointer': livePointer,
+        'touchSurface': touchSurface,
+        'touchSensitivity': touchSensitivity,
+        'touchActivation': touchActivation,
+        'touchRelease': touchRelease,
+        'touchActivationFrames': touchActivationFrames,
+        'touchReleaseFrames': touchReleaseFrames,
         'cameraId': cameraId,
         'bridgeUrl': bridgeUrl,
         'bridgeToken': bridgeToken,
@@ -125,12 +152,8 @@ class AppSettings {
         tool: json['tool'] as String? ?? 'pen',
         inkColor: (json['inkColor'] as num?)?.toInt() ?? 0xFFE11D48,
         inkWidth: (json['inkWidth'] as num?)?.toDouble() ?? 4,
-        target: json['target'] == null
-            ? MarkerTarget.presets.first
-            : MarkerTarget.fromJson(json['target'] as Map<String, dynamic>),
-        calibration: (json['calibration'] as List<dynamic>? ?? <dynamic>[])
-            .map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble()))
-            .toList(),
+        target: json['target'] == null ? MarkerTarget.presets.first : MarkerTarget.fromJson(json['target'] as Map<String, dynamic>),
+        calibration: (json['calibration'] as List<dynamic>? ?? <dynamic>[]).map((p) => Offset(((p as List<dynamic>)[0] as num).toDouble(), (p[1] as num).toDouble())).toList(),
         aiEnabled: json['aiEnabled'] as bool? ?? false,
         ollamaBase: json['ollamaBase'] as String? ?? 'http://127.0.0.1:11434',
         ollamaModel: json['ollamaModel'] as String? ?? 'llava',
@@ -141,6 +164,12 @@ class AppSettings {
         underlay: json['underlay'] as bool? ?? true,
         clickSound: json['clickSound'] as bool? ?? false,
         livePointer: json['livePointer'] as bool? ?? true,
+        touchSurface: json['touchSurface'] as bool? ?? true,
+        touchSensitivity: (json['touchSensitivity'] as num?)?.toDouble() ?? 0.5,
+        touchActivation: (json['touchActivation'] as num?)?.toDouble() ?? 0.72,
+        touchRelease: (json['touchRelease'] as num?)?.toDouble() ?? 0.50,
+        touchActivationFrames: (json['touchActivationFrames'] as num?)?.toInt() ?? 3,
+        touchReleaseFrames: (json['touchReleaseFrames'] as num?)?.toInt() ?? 2,
         cameraId: json['cameraId'] as String? ?? '',
         bridgeUrl: json['bridgeUrl'] as String? ?? '',
         bridgeToken: json['bridgeToken'] as String? ?? '',
