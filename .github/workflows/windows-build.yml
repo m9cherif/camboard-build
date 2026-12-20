@@ -36,22 +36,7 @@ jobs:
         run: flutter pub get
 
       - name: Build Windows release
-        run: flutter build windows --release --dart-define=CAMBOARD_OFFLINE=true
-
-      - name: Bundle offline web app
-        shell: pwsh
-        run: |
-          $release = 'build/windows/x64/runner/Release'
-          $webroot = Join-Path $release 'webroot'
-          if (Test-Path $webroot) { Remove-Item -Recurse -Force $webroot }
-          New-Item -ItemType Directory -Force -Path $webroot | Out-Null
-          Copy-Item -Path '../index.html' -Destination $webroot -Force
-          Copy-Item -Path '../assets' -Destination $webroot -Recurse -Force
-          New-Item -ItemType Directory -Force -Path (Join-Path $webroot 'flutter/web/icons') | Out-Null
-          Copy-Item -Path '../flutter/web/icons/*' -Destination (Join-Path $webroot 'flutter/web/icons') -Force
-          robocopy (Resolve-Path '../web') (Join-Path $webroot 'web') /E /XD api tests /XF package.json /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
-          $LASTEXITCODE = 0
+        run: flutter build windows --release
 
       - name: Generate incremental update manifest
         run: python ../scripts/make_update_manifest.py --release-dir build/windows/x64/runner/Release --output-dir ../dist/windows --version "${{ github.sha }}"

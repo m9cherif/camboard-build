@@ -93,7 +93,9 @@ class NativeControlBridge {
     'stop': 0xB2,
   };
 
-  final DynamicLibrary _user32 = DynamicLibrary.open('user32.dll');
+  bool get isSupported => Platform.isWindows;
+
+  late final DynamicLibrary _user32 = DynamicLibrary.open('user32.dll');
 
   late final _GetSystemMetricsDart _getSystemMetrics = _user32.lookupFunction<_GetSystemMetricsNative, _GetSystemMetricsDart>('GetSystemMetrics');
   late final _SetCursorPosDart _setCursorPos = _user32.lookupFunction<_SetCursorPosNative, _SetCursorPosDart>('SetCursorPos');
@@ -141,6 +143,24 @@ class NativeControlBridge {
         }
       }
     }
+  }
+
+  Future<Object?> invoke(String action, [Map<String, dynamic> args = const <String, dynamic>{}]) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError('Built-in device control is only available on Windows');
+    }
+    return _execute(action, args);
+  }
+
+  Future<Map<String, int>> screenSize() async {
+    final Object? info = await invoke('screen.info');
+    if (info is Map) {
+      return <String, int>{
+        'width': _intValue(info['width'], 1920),
+        'height': _intValue(info['height'], 1080),
+      };
+    }
+    return <String, int>{'width': _screenWidth, 'height': _screenHeight};
   }
 
   Future<void> _send(Map<String, dynamic> message) async {

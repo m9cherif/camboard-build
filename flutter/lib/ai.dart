@@ -154,12 +154,13 @@ class LocalBoardDetector {
     }
     if (count < 40 || maxX <= minX || maxY <= minY) return null;
     final quad = orderQuad(<Offset>[
-      Offset(minX.toDouble(), minY.toDouble()),
-      Offset(maxX.toDouble(), minY.toDouble()),
-      Offset(maxX.toDouble(), maxY.toDouble()),
-      Offset(minX.toDouble(), maxY.toDouble()),
+      Offset(minX / width, minY / height),
+      Offset(maxX / width, minY / height),
+      Offset(maxX / width, maxY / height),
+      Offset(minX / width, maxY / height),
     ]);
-    if (polygonArea(quad) / (width * height) < 0.05) return null;
+    final area = polygonArea(quad);
+    if (area < 0.05 || area > 0.995) return null;
     return quad;
   }
 }

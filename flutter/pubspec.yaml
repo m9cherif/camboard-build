@@ -1,15 +1,16 @@
 name: camboard
-description: Cross-platform camera interactive projector for Android, Web and Windows.
+description: Native Windows camera interactive projector with board detection, tracking, drawing and device control.
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.5.0+1
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_webrtc: ^1.8.0
+  shared_preferences: ^2.2.3
   http: ^1.2.0
-  webview_windows:
-    path: third_party/webview_windows
   crypto: ^3.0.3
   path: ^1.9.0
 dev_dependencies:
