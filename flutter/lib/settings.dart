@@ -57,7 +57,8 @@ class AppSettings {
     this.weightPose = 0.32,
     this.weightVisual = 0.16,
     this.weightTemporal = 0.13,
-    this.weightMotion = 0.10,
+    this.weightMotion = 0.08,
+    this.weightBlanch = 0.08,
     this.cameraId = '',
     this.bridgeUrl = '',
     this.bridgeToken = '',
@@ -112,6 +113,7 @@ class AppSettings {
   double weightVisual;
   double weightTemporal;
   double weightMotion;
+  double weightBlanch;
   String cameraId;
   String bridgeUrl;
   String bridgeToken;
@@ -133,6 +135,7 @@ class AppSettings {
           visual: weightVisual,
           temporal: weightTemporal,
           motion: weightMotion,
+          blanch: weightBlanch,
         ),
       );
 
@@ -186,6 +189,7 @@ class AppSettings {
         'weightVisual': weightVisual,
         'weightTemporal': weightTemporal,
         'weightMotion': weightMotion,
+        'weightBlanch': weightBlanch,
         'cameraId': cameraId,
         'bridgeUrl': bridgeUrl,
         'bridgeToken': bridgeToken,
@@ -242,7 +246,8 @@ class AppSettings {
         weightPose: (json['weightPose'] as num?)?.toDouble() ?? 0.32,
         weightVisual: (json['weightVisual'] as num?)?.toDouble() ?? 0.16,
         weightTemporal: (json['weightTemporal'] as num?)?.toDouble() ?? 0.13,
-        weightMotion: (json['weightMotion'] as num?)?.toDouble() ?? 0.10,
+        weightMotion: (json['weightMotion'] as num?)?.toDouble() ?? 0.08,
+        weightBlanch: (json['weightBlanch'] as num?)?.toDouble() ?? 0.08,
         cameraId: json['cameraId'] as String? ?? '',
         bridgeUrl: json['bridgeUrl'] as String? ?? '',
         bridgeToken: json['bridgeToken'] as String? ?? '',

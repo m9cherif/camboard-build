@@ -12,10 +12,11 @@ class ContactWeights {
   const ContactWeights({
     this.geometry = 0.17,
     this.localization = 0.12,
-    this.poseContact = 0.32,
-    this.visual = 0.16,
-    this.temporal = 0.13,
-    this.motion = 0.10,
+    this.poseContact = 0.30,
+    this.visual = 0.14,
+    this.temporal = 0.12,
+    this.motion = 0.08,
+    this.blanch = 0.08,
   });
 
   final double geometry;
@@ -24,8 +25,9 @@ class ContactWeights {
   final double visual;
   final double temporal;
   final double motion;
+  final double blanch;
 
-  double get total => geometry + localization + poseContact + visual + temporal + motion;
+  double get total => geometry + localization + poseContact + visual + temporal + motion + blanch;
 }
 
 class TouchConfig {
@@ -73,6 +75,7 @@ class TouchEstimate {
     required this.motionSpeed,
     required this.visualCue,
     required this.silhouetteCue,
+    required this.blanchCue,
     required this.surfaceGeometryConfidence,
     required this.localizationConfidence,
     required this.poseConfidence,
@@ -101,6 +104,7 @@ class TouchEstimate {
   final double motionSpeed;
   final double visualCue;
   final double silhouetteCue;
+  final double blanchCue;
   final double surfaceGeometryConfidence;
   final double localizationConfidence;
   final double poseConfidence;
@@ -137,6 +141,8 @@ class TouchDetector {
   double _smoothedSpeed = 0;
   double? _lastDepth;
   double? _lastVisual;
+  double? _padLumBaseline;
+  double? _padSatBaseline;
   int _releaseDisplayFrames = 0;
 
   TouchConfig get config => _config;
@@ -151,6 +157,8 @@ class TouchDetector {
     _smoothedSpeed = 0;
     _lastDepth = null;
     _lastVisual = null;
+    _padLumBaseline = null;
+    _padSatBaseline = null;
     _releaseDisplayFrames = 0;
   }
 
@@ -175,6 +183,7 @@ class TouchDetector {
       motionSpeed: 0,
       visualCue: 0,
       silhouetteCue: 0,
+      blanchCue: 0,
       surfaceGeometryConfidence: 0,
       localizationConfidence: 0,
       poseConfidence: 0,
@@ -233,11 +242,22 @@ class TouchDetector {
 
     final depth = _depthCue(posePoints, image, world, poseScale);
     final analysis = _fingertipAnalysis(hand, image, rgba);
+    final baselineLum = _padLumBaseline;
+    final baselineSat = _padSatBaseline;
+    final blanchCue = baselineLum == null || baselineSat == null
+        ? 0.5
+        : (0.5 + ((analysis.padLum - baselineLum) / math.max(12.0, baselineLum * 0.12)) * 0.35 + ((baselineSat - analysis.padSat) / math.max(0.08, baselineSat * 0.20)) * 0.15)
+            .clamp(0.0, 1.0)
+            .toDouble();
     final stability = (1 - (speed / 2.5)).clamp(0.0, 1.0).toDouble();
     final orientation = math.atan2(image[8].y - image[7].y, image[8].x - image[7].x) * 180 / math.pi;
     final depthDelta = _lastDepth == null ? 0.0 : ((depth - _lastDepth!) / dt).clamp(-2.0, 2.0).toDouble();
     final motionCue = (0.5 + depthDelta * 0.35).clamp(0.0, 1.0).toDouble();
     _lastDepth = depth;
+    if (!_pressed && depth < 0.20 && speed < 0.8 && analysis.padLum > 0 && analysis.padSat > 0) {
+      _padLumBaseline = baselineLum == null ? analysis.padLum : baselineLum * 0.95 + analysis.padLum * 0.05;
+      _padSatBaseline = baselineSat == null ? analysis.padSat : baselineSat * 0.95 + analysis.padSat * 0.05;
+    }
     final visualConsistency = _lastVisual == null ? 0.5 : (1 - (analysis.visual - _lastVisual!).abs() * 2).clamp(0.0, 1.0).toDouble();
     _lastVisual = analysis.visual;
     final temporal = (stability * 0.6 + visualConsistency * 0.4).clamp(0.0, 1.0).toDouble();
@@ -251,11 +271,12 @@ class TouchDetector {
     final contactCore = poseScore * ((1 - depthWeight) + depthWeight * depth);
     final weights = _config.weights;
     final effectiveVisualWeight = _config.surfaceType == SurfaceType.projected ? weights.visual * 0.5 : weights.visual;
-    final total = (weights.geometry + weights.localization + weights.poseContact + effectiveVisualWeight + weights.temporal + weights.motion).clamp(1e-6, double.infinity).toDouble();
+    final total = (weights.geometry + weights.localization + weights.poseContact + effectiveVisualWeight + weights.temporal + weights.motion + weights.blanch).clamp(1e-6, double.infinity).toDouble();
     var score = (contactCore * weights.poseContact +
             analysis.visual * effectiveVisualWeight +
             temporal * weights.temporal +
             motionCue * weights.motion +
+            blanchCue * weights.blanch +
             surfaceConfidence * weights.geometry +
             localization * weights.localization) /
         total;
@@ -331,6 +352,7 @@ class TouchDetector {
       motionSpeed: _smoothedSpeed,
       visualCue: analysis.visual,
       silhouetteCue: analysis.silhouette,
+      blanchCue: blanchCue,
       surfaceGeometryConfidence: surfaceConfidence,
       localizationConfidence: localization,
       poseConfidence: poseScore,
@@ -406,16 +428,16 @@ class TouchDetector {
     return (along * 0.75 + foreshortening * 0.25).clamp(0.0, 1.0).toDouble();
   }
 
-  ({double visual, double silhouette}) _fingertipAnalysis(HandDetection hand, List<_P3> image, Uint8List? rgba) {
+  ({double visual, double silhouette, double padLum, double padSat}) _fingertipAnalysis(HandDetection hand, List<_P3> image, Uint8List? rgba) {
     if (rgba == null || rgba.length < hand.width * hand.height * 4) {
-      return (visual: 0.55, silhouette: 0.50);
+      return (visual: 0.55, silhouette: 0.50, padLum: 0, padSat: 0);
     }
     final tip = hand.landmarks[8];
     final cx = (tip.x * hand.width).round();
     final cy = (tip.y * hand.height).round();
     final radius = (_distance(image[0], image[9]) * 0.12).round().clamp(3, 12);
     if (cx - radius < 0 || cy - radius < 0 || cx + radius >= hand.width || cy + radius >= hand.height) {
-      return (visual: 0.15, silhouette: 0.10);
+      return (visual: 0.15, silhouette: 0.10, padLum: 0, padSat: 0);
     }
     var innerLum = 0.0, outerLum = 0.0, gradient = 0.0;
     var innerCount = 0, outerCount = 0, gradientCount = 0, strongEdges = 0;
@@ -447,14 +469,39 @@ class TouchDetector {
       }
     }
     if (innerCount == 0 || outerCount == 0 || gradientCount == 0) {
-      return (visual: 0.2, silhouette: 0.15);
+      return (visual: 0.2, silhouette: 0.15, padLum: 0, padSat: 0);
     }
     final edge = ((gradient / gradientCount) / 28).clamp(0.0, 1.0).toDouble();
     final contrast = (((outerLum / outerCount) - (innerLum / innerCount)).abs() / 80).clamp(0.0, 1.0).toDouble();
     final edgeDensity = (strongEdges / gradientCount).clamp(0.0, 1.0).toDouble();
     final silhouette = (edge * 0.45 + contrast * 0.25 + edgeDensity * 0.30).clamp(0.0, 1.0).toDouble();
     final visual = (edge * 0.45 + contrast * 0.25 + silhouette * 0.30).clamp(0.0, 1.0).toDouble();
-    return (visual: visual, silhouette: silhouette);
+    final dip = hand.landmarks[7];
+    final padX = ((tip.x + (dip.x - tip.x) * 0.35) * hand.width).round();
+    final padY = ((tip.y + (dip.y - tip.y) * 0.35) * hand.height).round();
+    final padRadius = math.max(2, (radius * 0.45).round());
+    var padLum = 0.0, padSat = 0.0;
+    var padCount = 0;
+    for (var y = padY - padRadius; y <= padY + padRadius; y++) {
+      for (var x = padX - padRadius; x <= padX + padRadius; x++) {
+        if (x < 0 || y < 0 || x >= hand.width || y >= hand.height) continue;
+        final dx = x - padX, dy = y - padY;
+        if (dx * dx + dy * dy > padRadius * padRadius) continue;
+        final index = (y * hand.width + x) * 4;
+        final r = rgba[index].toDouble(), g = rgba[index + 1].toDouble(), b = rgba[index + 2].toDouble();
+        padLum += r * 0.299 + g * 0.587 + b * 0.114;
+        final maxChannel = math.max(r, math.max(g, b));
+        final minChannel = math.min(r, math.min(g, b));
+        padSat += maxChannel <= 1 ? 0 : (maxChannel - minChannel) / maxChannel;
+        padCount++;
+      }
+    }
+    return (
+      visual: visual,
+      silhouette: silhouette,
+      padLum: padCount == 0 ? 0 : padLum / padCount,
+      padSat: padCount == 0 ? 0 : padSat / padCount,
+    );
   }
 
   double _distance(_P3 a, _P3 b) => math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));

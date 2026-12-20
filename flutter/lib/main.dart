@@ -1692,7 +1692,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
         else ...<Widget>[
           Text('Score ${pct(estimate.score)} · pose ${estimate.indexExtended ? 'extended' : 'bent'} ${estimate.bendDegrees.round()}°'),
           Text('Depth ${pct(estimate.depthCue)} · motion ${pct(estimate.motionCue)} · speed ${estimate.motionSpeed.toStringAsFixed(2)}'),
-          Text('Visual ${pct(estimate.visualCue)} · silhouette ${pct(estimate.silhouetteCue)} · dir ${estimate.orientationDegrees.round()}°'),
+          Text('Visual ${pct(estimate.visualCue)} · silhouette ${pct(estimate.silhouetteCue)} · blanch ${pct(estimate.blanchCue)} · dir ${estimate.orientationDegrees.round()}°'),
           Text(
               'Tip ${estimate.tipPoint == null ? '—' : '${(estimate.tipPoint!.dx * 100).toStringAsFixed(1)}%, ${(estimate.tipPoint!.dy * 100).toStringAsFixed(1)}%'} · inside ${estimate.insideBoard}'),
           if (estimate.jump) const Text('Tracking jump rejected; touch held in HOVER.'),
@@ -2139,6 +2139,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
             (label: 'Visual silhouette', value: draft.weightVisual, onChanged: (v) => setDialogState(() => draft.weightVisual = v)),
             (label: 'Temporal consistency', value: draft.weightTemporal, onChanged: (v) => setDialogState(() => draft.weightTemporal = v)),
             (label: 'Motion evidence', value: draft.weightMotion, onChanged: (v) => setDialogState(() => draft.weightMotion = v)),
+            (label: 'Fingertip blanching', value: draft.weightBlanch, onChanged: (v) => setDialogState(() => draft.weightBlanch = v)),
           ];
           return AlertDialog(
             title: const Text('Settings'),
