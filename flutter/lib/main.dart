@@ -97,6 +97,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
   DateTime _lastClick = DateTime.fromMillisecondsSinceEpoch(0);
   String _aiState = 'idle';
   bool _controlErrorShown = false;
+  String _lastInteraction = 'none';
   bool _handLoading = false;
   String? _handError;
   bool _fingerDragging = false;
@@ -507,6 +508,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _touchEstimate = null;
     _touchConfidence = 0;
     _handIntent = HandIntent.neutral;
+    _lastInteraction = 'none';
     _fingerTouchWasDown = false;
     _fingerScrollAnchor = null;
     _fingerLastScrollAt = 0;
@@ -779,6 +781,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     try {
       await _control.invoke('pointer.scroll', <String, dynamic>{'dy': dy});
       _controlErrorShown = false;
+      _lastInteraction = 'scroll ${dy > 0 ? '+' : ''}$dy';
     } catch (error) {
       _handleControlError(error);
     }
@@ -789,6 +792,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       await _control.invoke('pointer.move', <String, dynamic>{'x': point.dx, 'y': point.dy});
       await _control.invoke('pointer.click', <String, dynamic>{'button': 'left'});
       _controlErrorShown = false;
+      _lastInteraction = 'click';
       if (_settings.clickSound) SystemSound.play(SystemSoundType.click);
     } catch (error) {
       _handleControlError(error);
@@ -805,21 +809,20 @@ class _CamBoardPageState extends State<CamBoardPage> {
     }
     final now = DateTime.now();
     if (_useFinger) {
-      // Finger interaction uses touch edges and motion, not dwell timers.
-      // Click: a new TOUCH press clicks immediately (once per press).
-      // Scroll: TOUCH + vertical movement scrolls; hovering does nothing.
+      // Finger interaction uses index-only intent and motion, not dwell timers.
+      // Click fires on the intent's rising edge; Scroll uses vertical movement.
       _dwellAnchor = null;
       if (_dwellProgress != 0 && mounted) setState(() => _dwellProgress = 0);
       if (_settings.mode == 'Click') {
-        if (_touchState == TouchState.touch && !_fingerTouchWasDown) {
+        if (_handIntent == HandIntent.interact && !_fingerTouchWasDown) {
           _fingerTouchWasDown = true;
           unawaited(_performClick(point));
-        } else if (_touchState != TouchState.touch) {
+        } else if (_handIntent != HandIntent.interact) {
           _fingerTouchWasDown = false;
         }
         return;
       }
-      if (_touchState != TouchState.touch) {
+      if (_handIntent != HandIntent.interact) {
         _fingerScrollAnchor = null;
         return;
       }
@@ -1753,6 +1756,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
       icon: Icons.science_outlined,
       children: <Widget>[
         Text('State: ${_touchState.name.toUpperCase()} · confidence ${pct(_touchConfidence)} · frame ${_processMs.toStringAsFixed(1)} ms'),
+        Text('Last interaction: $_lastInteraction'),
         Text(
             'Hand intent: ${_handIntent.name.toUpperCase()} (${_handIntent == HandIntent.track ? 'open hand = track only' : _handIntent == HandIntent.interact ? 'index-dominant = interact' : 'neutral'})'),
         if (_handPose != null)
