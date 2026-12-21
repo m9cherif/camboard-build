@@ -81,10 +81,15 @@ int ToolbarWindow::GetShowCommand() const {
 
 bool ToolbarWindow::OnCreate() {
   if (!Win32Window::OnCreate()) return false;
-  font_ = CreateFontW(-MulDiv(10, Dpi(), 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+  const int dpi = Dpi();
+  font_ = CreateFontW(-MulDiv(10, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
                       FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
                       L"Segoe UI");
+  icon_font_ = CreateFontW(-MulDiv(17, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                           FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                           L"Segoe MDL2 Assets");
   return true;
 }
 
@@ -92,6 +97,10 @@ void ToolbarWindow::OnDestroy() {
   if (font_) {
     DeleteObject(font_);
     font_ = nullptr;
+  }
+  if (icon_font_) {
+    DeleteObject(icon_font_);
+    icon_font_ = nullptr;
   }
   Win32Window::OnDestroy();
 }
@@ -218,6 +227,45 @@ void ToolbarWindow::Activate(int id) {
   callback_("command", arguments);
 }
 
+wchar_t GlyphFor(int id, bool paused) {
+  switch (id) {
+    case kRestore:
+      return L'\uE740';
+    case kMinimize:
+      return L'\uE921';
+    case kModeBase:
+      return L'\uE7C8';
+    case kModeBase + 1:
+      return L'\uE70F';
+    case kModeBase + 2:
+      return L'\uE75C';
+    case kModeBase + 3:
+      return L'\uE8B0';
+    case kModeBase + 4:
+      return L'\uE74A';
+    case kUndo:
+      return L'\uE7A7';
+    case kRedo:
+      return L'\uE7A6';
+    case kClear:
+      return L'\uE74D';
+    case kSave:
+      return L'\uE74E';
+    case kPrevPage:
+      return L'\uE76B';
+    case kNextPage:
+      return L'\uE76C';
+    case kNewPage:
+      return L'\uE710';
+    case kTogglePause:
+      return paused ? L'\uE768' : L'\uE769';
+    case kSettings:
+      return L'\uE713';
+    default:
+      return 0;
+  }
+}
+
 void ToolbarWindow::DrawRow(HDC dc, const Row& row, const RECT& rect,
                             int dpi) const {
   if (row.kind == RowKind::separator) {
@@ -253,8 +301,22 @@ void ToolbarWindow::DrawRow(HDC dc, const Row& row, const RECT& rect,
   DeleteObject(brush);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, text);
-  DrawTextW(dc, row.label.c_str(), -1, const_cast<RECT*>(&rect),
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  const wchar_t glyph = GlyphFor(row.id, paused_);
+  if (glyph != 0 && icon_font_ && !row.label.empty()) {
+    RECT icon_rect = rect;
+    icon_rect.left += MulDiv(7, dpi, 96);
+    icon_rect.right = icon_rect.left + MulDiv(25, dpi, 96);
+    SelectObject(dc, icon_font_);
+    DrawTextW(dc, &glyph, 1, &icon_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, font_);
+    RECT label_rect = rect;
+    label_rect.left += MulDiv(32, dpi, 96);
+    label_rect.right -= MulDiv(4, dpi, 96);
+    DrawTextW(dc, row.label.c_str(), -1, &label_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  } else {
+    DrawTextW(dc, row.label.c_str(), -1, const_cast<RECT*>(&rect),
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  }
 }
 
 void ToolbarWindow::Paint(HWND window) {

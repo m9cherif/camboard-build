@@ -46,6 +46,7 @@ class ToolbarWindow : public Win32Window {
 
   Callback callback_;
   HFONT font_ = nullptr;
+  HFONT icon_font_ = nullptr;
   int hovered_id_ = -1;
 
   std::wstring mode_ = L"Track";
