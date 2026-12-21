@@ -102,7 +102,7 @@ Settings include vertical-board and horizontal-table modes, white/black/unknown/
 
 ### Windows runner notes
 
-The Windows runner uses a native Win32 toolbar window rather than a second Flutter engine, avoiding multi-engine conflicts with WebRTC/MediaPipe. Minimize moves the main window off-screen while keeping the camera and pointer pipeline alive; the toolbar restores the saved window placement.
+The Windows runner uses a native Win32 toolbar window rather than a second Flutter engine, avoiding multi-engine conflicts with WebRTC/MediaPipe. The toolbar is visible for the whole app session. Minimize moves the main window off-screen while keeping the camera and pointer pipeline alive; Restore returns the main window to its saved rectangle or maximized state.
 
 ## Device control bridge
 

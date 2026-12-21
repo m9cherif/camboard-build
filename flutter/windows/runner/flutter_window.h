@@ -40,7 +40,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<ToolbarWindow> toolbar_;
   std::optional<flutter::EncodableValue> toolbar_state_;
   bool toolbar_mode_ = false;
+  bool toolbar_restore_maximized_ = false;
   WINDOWPLACEMENT toolbar_placement_ = {};
+  RECT toolbar_restore_rect_ = {};
 
   void HandleWindowCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,

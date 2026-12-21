@@ -46,6 +46,7 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    ShowToolbar();
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -155,7 +156,19 @@ void FlutterWindow::RestoreMainWindow() {
   }
   if (toolbar_mode_) {
     toolbar_mode_ = false;
-    if (toolbar_placement_.length == sizeof(WINDOWPLACEMENT)) {
+    const bool has_restore_rect = toolbar_restore_rect_.right > toolbar_restore_rect_.left &&
+                                  toolbar_restore_rect_.bottom > toolbar_restore_rect_.top;
+    if (toolbar_restore_maximized_) {
+      ShowWindow(hwnd, SW_RESTORE);
+      ShowWindow(hwnd, SW_MAXIMIZE);
+    } else if (has_restore_rect) {
+      ShowWindow(hwnd, SW_RESTORE);
+      SetWindowPos(hwnd, nullptr, toolbar_restore_rect_.left, toolbar_restore_rect_.top,
+                   toolbar_restore_rect_.right - toolbar_restore_rect_.left,
+                   toolbar_restore_rect_.bottom - toolbar_restore_rect_.top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+      ShowWindow(hwnd, SW_SHOW);
+    } else if (toolbar_placement_.length == sizeof(WINDOWPLACEMENT)) {
       SetWindowPlacement(hwnd, &toolbar_placement_);
     } else if (IsIconic(hwnd)) {
       ShowWindow(hwnd, SW_RESTORE);
@@ -163,12 +176,13 @@ void FlutterWindow::RestoreMainWindow() {
       ShowWindow(hwnd, SW_SHOW);
     }
     toolbar_placement_ = {};
+    toolbar_restore_rect_ = {};
+    toolbar_restore_maximized_ = false;
   } else if (IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_RESTORE);
   } else {
     ShowWindow(hwnd, SW_SHOW);
   }
-  HideToolbar();
   SetForegroundWindow(hwnd);
 }
 
@@ -178,6 +192,8 @@ void FlutterWindow::MinimizeMainWindow() {
     return;
   }
   if (!toolbar_mode_) {
+    GetWindowRect(hwnd, &toolbar_restore_rect_);
+    toolbar_restore_maximized_ = IsZoomed(hwnd) != 0;
     toolbar_placement_ = {};
     toolbar_placement_.length = sizeof(WINDOWPLACEMENT);
     if (!GetWindowPlacement(hwnd, &toolbar_placement_)) {
@@ -293,7 +309,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (wparam == SIZE_MINIMIZED) {
         PostMessage(hwnd, kShowToolbarMessage, 0, 0);
       } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
-        HideToolbar();
+        ShowToolbar();
       }
       break;
     case kShowToolbarMessage:
