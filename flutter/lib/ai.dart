@@ -168,6 +168,9 @@ class LocalBoardDetector {
       }
     }
     if (count < 40 || maxX <= minX || maxY <= minY) return null;
+    // A bounding box touching the frame border is almost always the room or
+    // wall, not a board we can calibrate reliably.
+    if (minX <= 2 || minY <= 2 || maxX >= width - 3 || maxY >= height - 3) return null;
     final quad = orderQuad(<Offset>[
       Offset(minX / width, minY / height),
       Offset(maxX / width, minY / height),
@@ -176,6 +179,39 @@ class LocalBoardDetector {
     ]);
     final area = polygonArea(quad);
     if (area < 0.05 || area > 0.97) return null;
+    if (_edgeSupport(rgba, width, height, quad) < 7.0) return null;
     return quad;
+  }
+
+  double _edgeSupport(Uint8List rgba, int width, int height, List<Offset> quad) {
+    double lumAt(int x, int y) {
+      if (x < 0 || y < 0 || x >= width || y >= height) return 0;
+      final i = (y * width + x) * 4;
+      return rgba[i] * 0.299 + rgba[i + 1] * 0.587 + rgba[i + 2] * 0.114;
+    }
+
+    double edge(int ax, int ay, int bx, int by, int nx, int ny) {
+      var sum = 0.0;
+      var count = 0;
+      for (var i = 1; i < 12; i++) {
+        final t = i / 12;
+        final x = (ax + (bx - ax) * t).round();
+        final y = (ay + (by - ay) * t).round();
+        final a = lumAt(x + nx * 3, y + ny * 3);
+        final b = lumAt(x - nx * 3, y - ny * 3);
+        if (a > 0 && b > 0) {
+          sum += (a - b).abs();
+          count++;
+        }
+      }
+      return count == 0 ? 0 : sum / count;
+    }
+
+    final q = orderQuad(quad);
+    final top = edge((q[0].dx * width).round(), (q[0].dy * height).round(), (q[1].dx * width).round(), (q[1].dy * height).round(), 0, 1);
+    final bottom = edge((q[3].dx * width).round(), (q[3].dy * height).round(), (q[2].dx * width).round(), (q[2].dy * height).round(), 0, 1);
+    final left = edge((q[0].dx * width).round(), (q[0].dy * height).round(), (q[3].dx * width).round(), (q[3].dy * height).round(), 1, 0);
+    final right = edge((q[1].dx * width).round(), (q[1].dy * height).round(), (q[2].dx * width).round(), (q[2].dy * height).round(), 1, 0);
+    return (top + bottom + left + right) / 4;
   }
 }

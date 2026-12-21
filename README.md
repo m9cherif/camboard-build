@@ -98,7 +98,7 @@ MCI V2 separates image coordinates from calibrated surface coordinates through `
 
 ### Surface modes and calibration
 
-Settings include vertical-board and horizontal-table modes, white/black/unknown/projected surface types, camera resolution and frame rate. Each surface mode keeps an independent profile containing corners, surface type, camera resolution/device, calibration quality, timestamp, and version. Switching modes loads that profile; invalid or missing profiles do not silently produce TOUCH. Calibration quality and camera-placement guidance are shown in the Board card and in the optional MCI debug panel. The existing four-point homography remains the source of camera-to-board mapping.
+Settings include vertical-board and horizontal-table modes, white/black/unknown/projected surface types, camera resolution and frame rate. Each surface mode keeps an independent profile containing corners, surface type, camera resolution/device, calibration quality, timestamp, and version. Switching modes loads that profile; invalid or missing profiles do not silently produce TOUCH. Calibration quality and camera-placement guidance are shown in the Board card and in the optional MCI debug panel. Automatic detection now rejects border-hugging, low-edge-support candidates, and detected/manual corners can be dragged before saving. The existing four-point homography remains the source of camera-to-board mapping.
 
 ### Windows runner notes
 

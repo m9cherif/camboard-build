@@ -917,11 +917,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
       if (!mounted) return;
       setState(() {
         _cornerPoints = quad!;
+        _calibrating = true;
         _applyHomography();
         _aiState = '$provider ${(quadScore(quad) * 100).round()}%';
       });
-      await _persist();
-      _snack('Board detected ($provider)');
+      _snack('Board detected ($provider). Drag corners, then Save.');
     } finally {
       if (mounted && _aiState == 'detecting…') setState(() => _aiState = 'idle');
     }
@@ -1118,19 +1118,42 @@ class _CamBoardPageState extends State<CamBoardPage> {
       (details.localPosition.dx / size.width).clamp(0.0, 1.0).toDouble(),
       (details.localPosition.dy / size.height).clamp(0.0, 1.0).toDouble(),
     );
-    var completed = false;
+    if (_cornerPoints.length >= 4) return;
     setState(() {
       _cornerPoints.add(point);
       if (_cornerPoints.length == 4) {
         _applyHomography();
-        _calibrating = false;
-        completed = true;
       }
     });
-    if (completed) {
-      await _persist();
-      _snack('Calibration saved');
-    }
+    if (_cornerPoints.length == 4) _snack('Drag the corner handles to refine, then Save');
+  }
+
+  Future<void> _saveCalibration() async {
+    if (_cornerPoints.length != 4) return;
+    setState(() {
+      _calibrating = false;
+      _applyHomography();
+    });
+    await _persist();
+    _snack('Calibration saved');
+  }
+
+  void _resetCalibrationPoints() {
+    setState(() {
+      _cornerPoints = <Offset>[];
+      _homography = null;
+      _surfaceGeometry = null;
+      _calibrating = true;
+    });
+  }
+
+  void _dragCalibrationCorner(int index, Offset delta, Size size) {
+    if (index < 0 || index >= _cornerPoints.length || size.width <= 0 || size.height <= 0) return;
+    setState(() {
+      final point = _cornerPoints[index] + Offset(delta.dx / size.width, delta.dy / size.height);
+      _cornerPoints[index] = Offset(point.dx.clamp(0.0, 1.0).toDouble(), point.dy.clamp(0.0, 1.0).toDouble());
+      _applyHomography();
+    });
   }
 
   void _toggleCalibration() {
@@ -1521,12 +1544,40 @@ class _CamBoardPageState extends State<CamBoardPage> {
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           decoration: BoxDecoration(color: const Color(0xEE2457D6), borderRadius: BorderRadius.circular(10)),
                           child: Text(
-                            'Calibration: tap corner ${_cornerPoints.length + 1} of 4',
+                            _cornerPoints.length < 4 ? 'Calibration: tap corner ${_cornerPoints.length + 1} of 4' : 'Calibration: drag corners to refine, then Save',
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
+                    if (_calibrating && _cornerPoints.length == 4)
+                      Positioned(
+                        left: 12,
+                        bottom: 12,
+                        child: Row(
+                          children: <Widget>[
+                            FilledButton.icon(onPressed: _saveCalibration, icon: const Icon(Icons.check, size: 18), label: const Text('Save calibration')),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(onPressed: _resetCalibrationPoints, icon: const Icon(Icons.refresh, size: 18), label: const Text('Retry')),
+                          ],
+                        ),
+                      ),
+                    if (_calibrating)
+                      for (var i = 0; i < _cornerPoints.length; i++)
+                        Positioned(
+                          left: _cornerPoints[i].dx * size.width - 14,
+                          top: _cornerPoints[i].dy * size.height - 14,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onPanUpdate: (details) => _dragCalibrationCorner(i, details.delta, size),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(color: const Color(0xEE2457D6), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2)),
+                              child: Center(child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold))),
+                            ),
+                          ),
+                        ),
                     if (_settings.grid)
                       Positioned(
                         left: 12,
