@@ -1299,108 +1299,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
     }
     return Row(
       children: <Widget>[
-        _modeRail(context),
         Expanded(child: _boardArea(context, fullscreen: false)),
         if (wide) SizedBox(width: 330, child: _sidebar(context)),
       ],
     );
   }
-
-  Widget _modeRail(BuildContext context) {
-    return Container(
-      width: 76,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(right: BorderSide(color: Color(0xFFDDE5F0))),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Column(
-          children: <Widget>[
-            for (final mode in _modes) _railButton(mode),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Divider(height: 1),
-            ),
-            _railAction(Icons.undo, 'Undo', _undo),
-            _railAction(Icons.redo, 'Redo', _redoStroke),
-            _railAction(Icons.auto_fix_normal, 'Clear page', _clearStrokes),
-            _railAction(Icons.image_outlined, 'Save PNG', _exportBoard),
-            _railAction(Icons.pause, 'Pause tracking', _togglePause),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Divider(height: 1),
-            ),
-            _railAction(Icons.chevron_left, 'Previous page', () => _switchPage(-1)),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text('${_pageIndex + 1}/${_pages.length}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-            ),
-            _railAction(Icons.chevron_right, 'Next page', () => _switchPage(1)),
-            _railAction(Icons.add_box_outlined, 'New page', _newPage),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Divider(height: 1),
-            ),
-            _railAction(
-              _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
-              _fullscreen ? 'Exit fullscreen' : 'Fullscreen board',
-              () => setState(() => _fullscreen = !_fullscreen),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _railButton(String mode) {
-    final selected = _settings.mode == mode;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      child: Tooltip(
-        message: '$mode mode',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => _setMode(mode),
-          child: Container(
-            width: 60,
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            decoration: BoxDecoration(
-              color: selected ? const Color(0xFF2457D6) : Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              children: <Widget>[
-                Icon(_modeIcon(mode), size: 20, color: selected ? Colors.white : const Color(0xFF475467)),
-                const SizedBox(height: 4),
-                Text(mode, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: selected ? Colors.white : const Color(0xFF475467))),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  IconData _modeIcon(String mode) {
-    switch (mode) {
-      case 'Draw':
-        return Icons.brush_outlined;
-      case 'Erase':
-        return Icons.auto_fix_normal;
-      case 'Click':
-        return Icons.touch_app_outlined;
-      case 'Scroll':
-        return Icons.swap_vert;
-      default:
-        return Icons.track_changes;
-    }
-  }
-
-  Widget _railAction(IconData icon, String tooltip, VoidCallback onTap) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 1),
-        child: IconButton(tooltip: tooltip, icon: Icon(icon, size: 20), onPressed: onTap),
-      );
 
   Widget _boardArea(BuildContext context, {required bool fullscreen}) {
     return Padding(
