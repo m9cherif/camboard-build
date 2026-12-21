@@ -275,6 +275,10 @@ class HandTracker {
   String? _error;
   double? _lastTipX;
   double? _lastTipY;
+  double? _lastTipAtMs;
+  double _tipVelocityX = 0;
+  double _tipVelocityY = 0;
+  double? _lastHandScale;
   int _cropMisses = 0;
 
   bool get ready => _landmarker != null;
@@ -319,15 +323,31 @@ class HandTracker {
     return timestamp;
   }
 
-  ({int x, int y, int width, int height})? _cropAroundLastTip(int width, int height) {
+  ({int x, int y, int width, int height})? _cropAroundLastTip(int width, int height, double timestampMs) {
     final lastX = _lastTipX;
     final lastY = _lastTipY;
     if (lastX == null || lastY == null || _cropMisses > 2) return null;
-    final cropWidth = (width * 0.34).round().clamp(64, width);
-    final cropHeight = (height * 0.34).round().clamp(64, height);
+    final lastAt = _lastTipAtMs;
+    final dt = lastAt == null ? 0.0 : ((timestampMs - lastAt) / 1000).clamp(0.0, 0.25).toDouble();
+    final speed = math.sqrt(_tipVelocityX * _tipVelocityX + _tipVelocityY * _tipVelocityY);
+    final handScale = _lastHandScale ?? 0.25;
+    // Small/distant hands get a tighter crop; fast motion gets a larger crop
+    // and a short velocity look-ahead so the hand stays inside it.
+    final baseSize = handScale < 0.08 ? 0.26 : (handScale < 0.15 ? 0.30 : 0.36);
+    final cropSize = (baseSize + speed * 0.06).clamp(0.22, 0.58).toDouble();
+    final lookAhead = (0.035 + speed * 0.012).clamp(0.03, 0.10).toDouble();
+    final centerX = (lastX + _tipVelocityX * lookAhead).clamp(0.0, 1.0).toDouble();
+    final centerY = (lastY + _tipVelocityY * lookAhead).clamp(0.0, 1.0).toDouble();
+    final cropWidth = (width * cropSize).round().clamp(64, width);
+    final cropHeight = (height * cropSize).round().clamp(64, height);
     if (cropWidth >= width * 0.95 || cropHeight >= height * 0.95) return null;
-    final x = ((lastX * width) - cropWidth / 2).round().clamp(0, width - cropWidth);
-    final y = ((lastY * height) - cropHeight / 2).round().clamp(0, height - cropHeight);
+    final x = ((centerX * width) - cropWidth / 2).round().clamp(0, width - cropWidth);
+    final y = ((centerY * height) - cropHeight / 2).round().clamp(0, height - cropHeight);
+    if (dt <= 0) {
+      // No usable velocity yet.
+      _tipVelocityX = 0;
+      _tipVelocityY = 0;
+    }
     return (x: x, y: y, width: cropWidth, height: cropHeight);
   }
 
@@ -364,8 +384,24 @@ class HandTracker {
           .toList(growable: false);
     }
     if (landmarks[8].x.isFinite && landmarks[8].y.isFinite) {
-      _lastTipX = landmarks[8].x;
-      _lastTipY = landmarks[8].y;
+      final previousX = _lastTipX;
+      final previousY = _lastTipY;
+      final previousAt = _lastTipAtMs;
+      final tipX = landmarks[8].x;
+      final tipY = landmarks[8].y;
+      final elapsed = previousAt == null ? 0.0 : ((timestamp - previousAt) / 1000).clamp(0.008, 0.25).toDouble();
+      if (previousX != null && previousY != null && elapsed > 0) {
+        final rawVx = (tipX - previousX) / elapsed;
+        final rawVy = (tipY - previousY) / elapsed;
+        _tipVelocityX = _tipVelocityX * 0.55 + rawVx * 0.45;
+        _tipVelocityY = _tipVelocityY * 0.55 + rawVy * 0.45;
+      }
+      _lastTipX = tipX;
+      _lastTipY = tipY;
+      _lastTipAtMs = timestamp.toDouble();
+      final dx = landmarks[9].x - landmarks[0].x;
+      final dy = landmarks[9].y - landmarks[0].y;
+      _lastHandScale = math.sqrt(dx * dx + dy * dy);
       _cropMisses = 0;
     }
     return HandDetection(
@@ -383,7 +419,7 @@ class HandTracker {
     final landmarker = _landmarker;
     if (landmarker == null || width <= 0 || height <= 0 || rgba.length < width * height * 4) return null;
     try {
-      final crop = _cropAroundLastTip(width, height);
+      final crop = _cropAroundLastTip(width, height, timestampMs);
       if (crop != null) {
         final timestamp = _nextTimestamp(timestampMs);
         final cropPixels = _cropRgba(rgba, width, crop.x, crop.y, crop.width, crop.height);
@@ -424,6 +460,10 @@ class HandTracker {
     _initializing = null;
     _lastTipX = null;
     _lastTipY = null;
+    _lastTipAtMs = null;
+    _tipVelocityX = 0;
+    _tipVelocityY = 0;
+    _lastHandScale = null;
     _cropMisses = 0;
     if (landmarker != null) {
       try {
