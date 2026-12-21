@@ -244,6 +244,16 @@ void FlutterWindow::HandleWindowCall(
 
 void FlutterWindow::HandleToolbarCall(
     const std::string& method, const flutter::EncodableMap& arguments) {
+  // The native toolbar sends these two actions directly rather than wrapping
+  // them in a command map. Handle both forms so restore/minimize always work.
+  if (method == "restoreMain") {
+    RestoreMainWindow();
+    return;
+  }
+  if (method == "minimizeMain") {
+    MinimizeMainWindow();
+    return;
+  }
   if (method == "toolbarReady") {
     if (window_channel_) {
       window_channel_->InvokeMethod("toolbarReady", nullptr);
