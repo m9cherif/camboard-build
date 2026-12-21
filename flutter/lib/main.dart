@@ -124,6 +124,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
   HandIntent _handIntent = HandIntent.neutral;
   HandPose? _handPose;
   HandDetection? _lastHand;
+  final HandPoseSmoother _poseSmoother = HandPoseSmoother();
+  final HandIntentFilter _intentFilter = HandIntentFilter();
 
   Color _inkColor = const Color(0xFFE11D48);
   double _inkWidth = 4;
@@ -515,6 +517,8 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _fingerLastScrollAt = 0;
     _handPose = null;
     _lastHand = null;
+    _poseSmoother.reset();
+    _intentFilter.reset();
     if (clearStroke) _activeStroke = null;
   }
 
@@ -643,9 +647,10 @@ class _CamBoardPageState extends State<CamBoardPage> {
       final previousIntent = _handIntent;
       HandIntent handIntent = HandIntent.neutral;
       if (_useFinger && hand != null) {
-        final pose = detectHandGesture(hand);
+        final pose = _poseSmoother.update(detectHandGesture(hand));
         _handPose = pose;
-        handIntent = handIntentForPose(pose, requireThumb: _settings.interactRequiresThumb);
+        final rawIntent = handIntentForPose(pose, requireThumb: _settings.interactRequiresThumb);
+        handIntent = _intentFilter.update(rawIntent);
         if ((_settings.mode == 'Draw' || _settings.mode == 'Erase') && pose.leftPinch && now - _lastClearGesture > 1.5) {
           _lastClearGesture = now;
           _clearStrokes();
@@ -655,7 +660,11 @@ class _CamBoardPageState extends State<CamBoardPage> {
           _activeStroke = null;
         }
       }
-      if (_useFinger && hand == null) _handPose = null;
+      if (_useFinger && hand == null) {
+        _handPose = null;
+        _poseSmoother.reset();
+        _intentFilter.reset();
+      }
       _lastHand = hand;
       final interactionAllowed = handIntent == HandIntent.interact;
       _handIntent = handIntent;

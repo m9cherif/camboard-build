@@ -37,6 +37,7 @@ class TouchConfig {
     this.releaseThreshold = 0.50,
     this.activateFrames = 3,
     this.releaseFrames = 2,
+    this.scoreSmoothing = 0.45,
     this.surfaceMode = SurfaceMode.verticalBoard,
     this.surfaceType = SurfaceType.unknown,
     this.weights = const ContactWeights(),
@@ -47,6 +48,7 @@ class TouchConfig {
   final double releaseThreshold;
   final int activateFrames;
   final int releaseFrames;
+  final double scoreSmoothing;
   final SurfaceMode surfaceMode;
   final SurfaceType surfaceType;
   final ContactWeights weights;
@@ -141,6 +143,7 @@ class TouchDetector {
   double _smoothedSpeed = 0;
   double? _lastDepth;
   double? _lastVisual;
+  double? _smoothedScore;
   double? _padLumBaseline;
   double? _padSatBaseline;
   int _releaseDisplayFrames = 0;
@@ -157,6 +160,7 @@ class TouchDetector {
     _smoothedSpeed = 0;
     _lastDepth = null;
     _lastVisual = null;
+    _smoothedScore = null;
     _padLumBaseline = null;
     _padSatBaseline = null;
     _releaseDisplayFrames = 0;
@@ -300,6 +304,9 @@ class TouchDetector {
       score = math.min(score, math.max(0.0, release - 0.05));
     }
     score = score.clamp(0.0, 1.0).toDouble();
+    final previousSmoothed = _smoothedScore;
+    final stableScore = previousSmoothed == null ? score : previousSmoothed + (score - previousSmoothed) * _config.scoreSmoothing.clamp(0.05, 1.0);
+    _smoothedScore = stableScore;
 
     if (jump) {
       _pressed = false;
@@ -309,7 +316,7 @@ class TouchDetector {
     } else {
       final activate = _config.effectiveActivateThreshold;
       if (!_pressed) {
-        if (score >= activate) {
+        if (stableScore >= activate) {
           _activateCount++;
         } else {
           _activateCount = 0;
@@ -321,7 +328,7 @@ class TouchDetector {
           _releaseDisplayFrames = 0;
         }
       } else {
-        if (score <= release) {
+        if (math.min(score, stableScore) <= release) {
           _releaseCount++;
         } else {
           _releaseCount = 0;

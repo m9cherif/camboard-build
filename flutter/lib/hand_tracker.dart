@@ -82,6 +82,97 @@ HandIntent handIntentForPose(HandPose pose, {bool requireThumb = false}) {
   return HandIntent.neutral;
 }
 
+/// Smooths finger extension measurements and re-applies deterministic pose
+/// rules. This reduces open/closed flicker for distant hands.
+class HandPoseSmoother {
+  double? _thumb;
+  double? _index;
+  double? _middle;
+  double? _ring;
+  double? _pinky;
+  double? _separation;
+
+  void reset() {
+    _thumb = null;
+    _index = null;
+    _middle = null;
+    _ring = null;
+    _pinky = null;
+    _separation = null;
+  }
+
+  HandPose update(HandPose raw, {double alpha = 0.35}) {
+    if (!raw.valid) return raw;
+    double smooth(double? previous, double value) => previous == null ? value : previous + (value - previous) * alpha;
+    final thumbExt = _thumb = smooth(_thumb, raw.thumbExtension);
+    final indexExt = _index = smooth(_index, raw.indexExtension);
+    final middleExt = _middle = smooth(_middle, raw.middleExtension);
+    final ringExt = _ring = smooth(_ring, raw.ringExtension);
+    final pinkyExt = _pinky = smooth(_pinky, raw.pinkyExtension);
+    final separation = _separation = smooth(_separation, raw.thumbSeparation);
+    final thumb = thumbExt >= 0.58 && separation >= 0.38;
+    final index = indexExt >= 0.58;
+    final middle = middleExt >= 0.58;
+    final ring = ringExt >= 0.58;
+    final pinky = pinkyExt >= 0.58;
+    final otherMax = math.max(math.max(middleExt, ringExt), pinkyExt);
+    return HandPose(
+      thumb: thumb,
+      index: index,
+      middle: middle,
+      ring: ring,
+      pinky: pinky,
+      indexMiddleDistance: raw.indexMiddleDistance,
+      thumbIndexDistance: raw.thumbIndexDistance,
+      leftPinch: raw.leftPinch,
+      rightPinch: raw.rightPinch,
+      openPalm: index && middle && ring && pinky,
+      closedFist: !thumb && !index && !middle && !ring && !pinky,
+      indexOnly: indexExt >= 0.45 && indexExt > otherMax + 0.10,
+      thumbExtension: thumbExt,
+      indexExtension: indexExt,
+      middleExtension: middleExt,
+      ringExtension: ringExt,
+      pinkyExtension: pinkyExt,
+      thumbSeparation: separation,
+      valid: true,
+    );
+  }
+}
+
+/// Requires consecutive frames before changing intent, preventing pose flicker
+/// from starting or stopping a stroke for one noisy frame.
+class HandIntentFilter {
+  HandIntent _current = HandIntent.neutral;
+  HandIntent _candidate = HandIntent.neutral;
+  int _count = 0;
+
+  void reset() {
+    _current = HandIntent.neutral;
+    _candidate = HandIntent.neutral;
+    _count = 0;
+  }
+
+  HandIntent update(HandIntent raw, {int confirmFrames = 2}) {
+    if (raw == _current) {
+      _candidate = raw;
+      _count = 0;
+      return _current;
+    }
+    if (raw == _candidate) {
+      _count++;
+    } else {
+      _candidate = raw;
+      _count = 1;
+    }
+    if (_count >= confirmFrames) {
+      _current = raw;
+      _count = 0;
+    }
+    return _current;
+  }
+}
+
 double _pointDistance(NormalizedLandmark a, NormalizedLandmark b) => math.sqrt(math.pow(a.x - b.x, 2) + math.pow(a.y - b.y, 2));
 
 double _pixelDistance(NormalizedLandmark a, NormalizedLandmark b, int width, int height) => math.sqrt(math.pow((a.x - b.x) * width, 2) + math.pow((a.y - b.y) * height, 2));

@@ -469,6 +469,14 @@ void main() {
       expect(handIntentForPose(p, requireThumb: true), HandIntent.neutral);
     });
 
+    test('intent changes require consecutive frames', () {
+      final filter = HandIntentFilter();
+      expect(filter.update(HandIntent.interact), HandIntent.neutral);
+      expect(filter.update(HandIntent.interact), HandIntent.interact);
+      expect(filter.update(HandIntent.track), HandIntent.interact);
+      expect(filter.update(HandIntent.track), HandIntent.track);
+    });
+
     test('curled hand is neutral', () {
       final p = pose(thumb: false, index: false, middle: false, ring: false, pinky: false);
       expect(handIntentForPose(p), HandIntent.neutral);
