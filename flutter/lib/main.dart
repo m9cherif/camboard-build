@@ -695,7 +695,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
         if (_useFinger && _settings.mode == 'Draw' && _settings.tool == 'laser' && (hand == null || boardPoint == null || _handIntent != HandIntent.interact)) _laserPoint = null;
         _revision++;
       });
-      final canMovePointer = _useFinger && _touchState != TouchState.lost && !(touchEstimate?.jump ?? false);
+      final canMovePointer = _useFinger && _touchState != TouchState.lost;
       if (canMovePointer && hand != null && boardPoint != null && _settings.livePointer && !_calibrating) {
         if (now - _fingerLastPointerSent >= 0.016) {
           _fingerLastPointerSent = now;

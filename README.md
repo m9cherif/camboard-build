@@ -83,6 +83,8 @@ The Windows app is a native Flutter desktop application: camera capture through 
 
 ### MCI touch engine
 
+Hand tracking uses a zoomed crop around the previous fingertip with a full-frame fallback, and lower detection thresholds for distant hands. For several-metre use, select 1920x1080 and 60 FPS in Settings.
+
 `flutter/lib/touch_detector.dart` estimates contact from multiple local signals instead of fingertip proximity alone:
 
 - index-finger extension, bending and orientation from all 21 landmarks;

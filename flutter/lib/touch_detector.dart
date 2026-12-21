@@ -200,7 +200,7 @@ class TouchDetector {
       tipPoint: null,
       mappedPoint: mappedPoint,
     );
-    if (hand == null || hand.landmarks.length < 21 || hand.confidence < 0.55 || hand.width <= 0 || hand.height <= 0) {
+    if (hand == null || hand.landmarks.length < 21 || hand.confidence < 0.35 || hand.width <= 0 || hand.height <= 0) {
       reset();
       return lost;
     }
@@ -229,7 +229,7 @@ class TouchDetector {
       final step = (tipPoint - _lastTip!).distance;
       speed = step / dt;
       _smoothedSpeed = _smoothedSpeed == 0 ? speed : _smoothedSpeed * 0.65 + speed * 0.35;
-      jump = step > 0.24;
+      jump = step > 0.45;
     }
     _lastTip = tipPoint;
     _lastTimestamp = timestampSeconds;

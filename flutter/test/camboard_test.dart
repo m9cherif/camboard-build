@@ -228,13 +228,13 @@ void main() {
       expect(feed(detector, 1).state, TouchState.hover);
       expect(feed(detector, 2).state, TouchState.touch);
 
-      final jump = feed(detector, 3, shift: 0.30);
+      final jump = feed(detector, 3, shift: 0.60);
       expect(jump.jump, isTrue);
       expect(jump.state, TouchState.hover);
 
-      expect(feed(detector, 4, shift: 0.30).state, TouchState.hover);
-      expect(feed(detector, 5, shift: 0.30).state, TouchState.hover);
-      expect(feed(detector, 6, shift: 0.30).state, TouchState.touch);
+      expect(feed(detector, 4, shift: 0.60).state, TouchState.hover);
+      expect(feed(detector, 5, shift: 0.60).state, TouchState.hover);
+      expect(feed(detector, 6, shift: 0.60).state, TouchState.touch);
       final lost = detector.update(hand: null, mappedPoint: null, insideBoard: false, timestampSeconds: 0.3);
       expect(lost.state, TouchState.lost);
       expect(lost.confidence, 0);
@@ -324,7 +324,7 @@ void main() {
       }
       final low = TouchDetector();
       for (var i = 0; i < 4; i++) {
-        expect(feed(low, i, confidence: 0.50, override: surface).state, TouchState.lost);
+        expect(feed(low, i, confidence: 0.30, override: surface).state, TouchState.lost);
       }
     });
 

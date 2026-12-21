@@ -182,6 +182,9 @@ class HandTracker {
   int _lastTimestamp = 0;
   bool _loading = false;
   String? _error;
+  double? _lastTipX;
+  double? _lastTipY;
+  int _cropMisses = 0;
 
   bool get ready => _landmarker != null;
   bool get loading => _loading;
@@ -201,9 +204,11 @@ class HandTracker {
           model: VisionModels.handLandmarker,
           runningMode: RunningMode.video,
           numHands: 1,
-          minHandDetectionConfidence: 0.7,
-          minHandPresenceConfidence: 0.7,
-          minTrackingConfidence: 0.7,
+          // Lower thresholds for distant hands. The surface/contact gates in
+          // TouchDetector prevent weak landmarks from starting interaction.
+          minHandDetectionConfidence: 0.35,
+          minHandPresenceConfidence: 0.35,
+          minTrackingConfidence: 0.35,
         ),
       );
       return true;
@@ -216,36 +221,106 @@ class HandTracker {
     }
   }
 
-  Future<HandDetection?> detect(Uint8List rgba, int width, int height, double timestampMs) async {
-    final landmarker = _landmarker;
-    if (landmarker == null || width <= 0 || height <= 0) return null;
+  int _nextTimestamp(double timestampMs) {
     var timestamp = timestampMs.floor();
     if (timestamp <= _lastTimestamp) timestamp = _lastTimestamp + 1;
     _lastTimestamp = timestamp;
+    return timestamp;
+  }
+
+  ({int x, int y, int width, int height})? _cropAroundLastTip(int width, int height) {
+    final lastX = _lastTipX;
+    final lastY = _lastTipY;
+    if (lastX == null || lastY == null || _cropMisses > 2) return null;
+    final cropWidth = (width * 0.34).round().clamp(64, width);
+    final cropHeight = (height * 0.34).round().clamp(64, height);
+    if (cropWidth >= width * 0.95 || cropHeight >= height * 0.95) return null;
+    final x = ((lastX * width) - cropWidth / 2).round().clamp(0, width - cropWidth);
+    final y = ((lastY * height) - cropHeight / 2).round().clamp(0, height - cropHeight);
+    return (x: x, y: y, width: cropWidth, height: cropHeight);
+  }
+
+  Uint8List _cropRgba(Uint8List rgba, int width, int x, int y, int cropWidth, int cropHeight) {
+    final out = Uint8List(cropWidth * cropHeight * 4);
+    final rowBytes = cropWidth * 4;
+    for (var row = 0; row < cropHeight; row++) {
+      final src = ((y + row) * width + x) * 4;
+      out.setRange(row * rowBytes, (row + 1) * rowBytes, rgba, src);
+    }
+    return out;
+  }
+
+  HandDetection? _toDetection(HandLandmarkerResult result, int fullWidth, int fullHeight, int timestamp, ({int x, int y, int width, int height})? crop) {
+    final hands = result.handLandmarks;
+    if (hands.isEmpty || hands.first.length < 21) return null;
+    final handedness = result.handedness.isNotEmpty && result.handedness.first.isNotEmpty ? result.handedness.first.first : null;
+    final score = handedness != null && handedness.score.isFinite ? handedness.score : 0.8;
+    var landmarks = hands.first;
+    if (crop != null) {
+      final sx = crop.width / fullWidth;
+      final sy = crop.height / fullHeight;
+      final ox = crop.x / fullWidth;
+      final oy = crop.y / fullHeight;
+      landmarks = hands.first
+          .map((point) => NormalizedLandmark(
+                x: ox + point.x * sx,
+                y: oy + point.y * sy,
+                z: point.z * sx,
+                visibility: point.visibility,
+                presence: point.presence,
+                name: point.name,
+              ))
+          .toList(growable: false);
+    }
+    if (landmarks[8].x.isFinite && landmarks[8].y.isFinite) {
+      _lastTipX = landmarks[8].x;
+      _lastTipY = landmarks[8].y;
+      _cropMisses = 0;
+    }
+    return HandDetection(
+      landmarks: landmarks,
+      worldLandmarks: result.handWorldLandmarks.isNotEmpty ? result.handWorldLandmarks.first : const <Landmark>[],
+      width: fullWidth,
+      height: fullHeight,
+      confidence: score.clamp(0.35, 1.0).toDouble(),
+      handedness: handedness?.categoryName ?? 'Unknown',
+      timestampMs: timestamp,
+    );
+  }
+
+  Future<HandDetection?> detect(Uint8List rgba, int width, int height, double timestampMs) async {
+    final landmarker = _landmarker;
+    if (landmarker == null || width <= 0 || height <= 0 || rgba.length < width * height * 4) return null;
     try {
+      final crop = _cropAroundLastTip(width, height);
+      if (crop != null) {
+        final timestamp = _nextTimestamp(timestampMs);
+        final cropPixels = _cropRgba(rgba, width, crop.x, crop.y, crop.width, crop.height);
+        final result = await landmarker.detectForVideo(
+          VisionImage.fromPixels(pixels: cropPixels, width: crop.width, height: crop.height, format: VisionPixelFormat.rgba),
+          timestampMilliseconds: timestamp,
+        );
+        final detection = _toDetection(result, width, height, timestamp, crop);
+        if (detection != null) {
+          _error = null;
+          return detection;
+        }
+      }
+
+      final timestamp = _nextTimestamp(timestampMs);
       final result = await landmarker.detectForVideo(
-        VisionImage.fromPixels(
-          pixels: rgba,
-          width: width,
-          height: height,
-          format: VisionPixelFormat.rgba,
-        ),
+        VisionImage.fromPixels(pixels: rgba, width: width, height: height, format: VisionPixelFormat.rgba),
         timestampMilliseconds: timestamp,
       );
       _error = null;
-      final hands = result.handLandmarks;
-      if (hands.isEmpty || hands.first.length < 21) return null;
-      final handedness = result.handedness.isNotEmpty && result.handedness.first.isNotEmpty ? result.handedness.first.first : null;
-      final score = handedness != null && handedness.score.isFinite ? handedness.score : 0.95;
-      return HandDetection(
-        landmarks: hands.first,
-        worldLandmarks: result.handWorldLandmarks.isNotEmpty ? result.handWorldLandmarks.first : const <Landmark>[],
-        width: result.imageWidth > 0 ? result.imageWidth : width,
-        height: result.imageHeight > 0 ? result.imageHeight : height,
-        confidence: score.clamp(0.5, 1.0).toDouble(),
-        handedness: handedness?.categoryName ?? 'Unknown',
-        timestampMs: timestamp,
-      );
+      final detection = _toDetection(result, width, height, timestamp, null);
+      if (detection != null) return detection;
+      _cropMisses++;
+      if (_cropMisses > 2) {
+        _lastTipX = null;
+        _lastTipY = null;
+      }
+      return null;
     } catch (error) {
       _error = '$error';
       return null;
@@ -256,6 +331,9 @@ class HandTracker {
     final landmarker = _landmarker;
     _landmarker = null;
     _initializing = null;
+    _lastTipX = null;
+    _lastTipY = null;
+    _cropMisses = 0;
     if (landmarker != null) {
       try {
         await landmarker.dispose();
