@@ -592,7 +592,7 @@ class _CamBoardPageState extends State<CamBoardPage> {
     _busy = true;
     final stopwatch = Stopwatch()..start();
     try {
-      final image = await _captureImage();
+      final image = await _captureImage(scale: _useFinger ? 1.0 : 0.7);
       if (image == null) return;
       _frameWidth = image.width;
       _frameHeight = image.height;

@@ -204,7 +204,7 @@ class TouchDetector {
       tipPoint: null,
       mappedPoint: mappedPoint,
     );
-    if (hand == null || hand.landmarks.length < 21 || hand.confidence < 0.35 || hand.width <= 0 || hand.height <= 0) {
+    if (hand == null || hand.landmarks.length < 21 || hand.confidence < 0.25 || hand.width <= 0 || hand.height <= 0) {
       reset();
       return lost;
     }

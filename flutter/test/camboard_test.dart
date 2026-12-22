@@ -324,7 +324,7 @@ void main() {
       }
       final low = TouchDetector();
       for (var i = 0; i < 4; i++) {
-        expect(feed(low, i, confidence: 0.30, override: surface).state, TouchState.lost);
+        expect(feed(low, i, confidence: 0.20, override: surface).state, TouchState.lost);
       }
     });
 

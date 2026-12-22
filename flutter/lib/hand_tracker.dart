@@ -280,6 +280,7 @@ class HandTracker {
   double _tipVelocityY = 0;
   double? _lastHandScale;
   int _cropMisses = 0;
+  int _emptyFrames = 0;
 
   bool get ready => _landmarker != null;
   bool get loading => _loading;
@@ -301,9 +302,9 @@ class HandTracker {
           numHands: 1,
           // Lower thresholds for distant hands. The surface/contact gates in
           // TouchDetector prevent weak landmarks from starting interaction.
-          minHandDetectionConfidence: 0.35,
-          minHandPresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
+          minHandDetectionConfidence: 0.25,
+          minHandPresenceConfidence: 0.25,
+          minTrackingConfidence: 0.25,
         ),
       );
       return true;
@@ -403,16 +404,39 @@ class HandTracker {
       final dy = landmarks[9].y - landmarks[0].y;
       _lastHandScale = math.sqrt(dx * dx + dy * dy);
       _cropMisses = 0;
+      _emptyFrames = 0;
     }
     return HandDetection(
       landmarks: landmarks,
       worldLandmarks: result.handWorldLandmarks.isNotEmpty ? result.handWorldLandmarks.first : const <Landmark>[],
       width: fullWidth,
       height: fullHeight,
-      confidence: score.clamp(0.35, 1.0).toDouble(),
+      confidence: score.clamp(0.25, 1.0).toDouble(),
       handedness: handedness?.categoryName ?? 'Unknown',
       timestampMs: timestamp,
     );
+  }
+
+  ({int x, int y, int width, int height}) _widenCrop(({int x, int y, int width, int height}) crop, int fullWidth, int fullHeight) {
+    final current = math.max(crop.width / fullWidth, crop.height / fullHeight);
+    final wideSize = (current + 0.28).clamp(0.42, 0.82).toDouble();
+    final cropWidth = (fullWidth * wideSize).round().clamp(64, fullWidth);
+    final cropHeight = (fullHeight * wideSize).round().clamp(64, fullHeight);
+    final centerX = crop.x + crop.width / 2;
+    final centerY = crop.y + crop.height / 2;
+    final x = (centerX - cropWidth / 2).round().clamp(0, fullWidth - cropWidth);
+    final y = (centerY - cropHeight / 2).round().clamp(0, fullHeight - cropHeight);
+    return (x: x, y: y, width: cropWidth, height: cropHeight);
+  }
+
+  Future<HandDetection?> _detectCrop(HandLandmarker landmarker, Uint8List rgba, int fullWidth, int fullHeight, double timestampMs, ({int x, int y, int width, int height}) crop) async {
+    final timestamp = _nextTimestamp(timestampMs);
+    final cropPixels = _cropRgba(rgba, fullWidth, crop.x, crop.y, crop.width, crop.height);
+    final result = await landmarker.detectForVideo(
+      VisionImage.fromPixels(pixels: cropPixels, width: crop.width, height: crop.height, format: VisionPixelFormat.rgba),
+      timestampMilliseconds: timestamp,
+    );
+    return _toDetection(result, fullWidth, fullHeight, timestamp, crop);
   }
 
   Future<HandDetection?> detect(Uint8List rgba, int width, int height, double timestampMs) async {
@@ -421,13 +445,31 @@ class HandTracker {
     try {
       final crop = _cropAroundLastTip(width, height, timestampMs);
       if (crop != null) {
-        final timestamp = _nextTimestamp(timestampMs);
-        final cropPixels = _cropRgba(rgba, width, crop.x, crop.y, crop.width, crop.height);
-        final result = await landmarker.detectForVideo(
-          VisionImage.fromPixels(pixels: cropPixels, width: crop.width, height: crop.height, format: VisionPixelFormat.rgba),
-          timestampMilliseconds: timestamp,
+        final detection = await _detectCrop(landmarker, rgba, width, height, timestampMs, crop);
+        if (detection != null) {
+          _error = null;
+          return detection;
+        }
+        final wide = _widenCrop(crop, width, height);
+        if (wide.width != crop.width || wide.height != crop.height) {
+          final wideDetection = await _detectCrop(landmarker, rgba, width, height, timestampMs, wide);
+          if (wideDetection != null) {
+            _error = null;
+            return wideDetection;
+          }
+        }
+      }
+
+      if (crop == null && _lastTipX == null && _emptyFrames % 3 == 0 && width >= 960) {
+        final centerCropWidth = (width * 0.62).round().clamp(64, width);
+        final centerCropHeight = (height * 0.62).round().clamp(64, height);
+        final centerCrop = (
+          x: ((width - centerCropWidth) / 2).round(),
+          y: ((height - centerCropHeight) / 2).round(),
+          width: centerCropWidth,
+          height: centerCropHeight,
         );
-        final detection = _toDetection(result, width, height, timestamp, crop);
+        final detection = await _detectCrop(landmarker, rgba, width, height, timestampMs, centerCrop);
         if (detection != null) {
           _error = null;
           return detection;
@@ -447,6 +489,7 @@ class HandTracker {
         _lastTipX = null;
         _lastTipY = null;
       }
+      _emptyFrames++;
       return null;
     } catch (error) {
       _error = '$error';
@@ -465,6 +508,7 @@ class HandTracker {
     _tipVelocityY = 0;
     _lastHandScale = null;
     _cropMisses = 0;
+    _emptyFrames = 0;
     if (landmarker != null) {
       try {
         await landmarker.dispose();
